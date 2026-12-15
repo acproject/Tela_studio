@@ -118,8 +118,8 @@ MODEL_CATALOG: list[dict[str, Any]] = [
         "group": "core",
         "badge": "生图首选",
         "desc": "4MP–16MP 静态图自动启用，消除 16px 网格纹且解码快 8 倍。",
-        "ms_repo": None,
-        "ms_path": None,
+        "ms_repo": "ostris/ostris_h3_image_vae",
+        "ms_path": "ostris_h3_image_vae_fp16.safetensors",
         "hf_repo": "ostris/ostris_h3_image_vae",
         "hf_path": "ostris_h3_image_vae_fp16.safetensors",
     },
@@ -209,6 +209,23 @@ MODEL_CATALOG: list[dict[str, Any]] = [
         "ms_path": None,
         "hf_repo": "sfumato-ai/MiniMax-H3-INT4",
         "hf_path": "dit/minimax-h3-fl2va-int4.safetensors",
+    },
+    {
+        "id": "dit_image_int8",
+        "name": "H3-Image 原生 16MP 生图底座 (INT8 ConvRot)",
+        "category": "diffusion_models",
+        "filename": "minimax_h3_image_pruned_int8_convrot.safetensors",
+        "alt_filenames": [],
+        "size_gb": 19.54,
+        "group": "dit_int8",
+        "role": "image",
+        "precision": "int8",
+        "badge": "V100/全卡 INT8",
+        "desc": "原生 H3-Image 6 步 PDD 生图底座；INT8 适用于 V100 的实验性 sm_70 后端及其他受支持 NVIDIA GPU。",
+        "ms_repo": "Comfy-Org/MiniMax-H3-Image",
+        "ms_path": "diffusion_models/minimax_h3_image_pruned_int8_convrot.safetensors",
+        "hf_repo": "Comfy-Org/MiniMax-H3-Image",
+        "hf_path": "diffusion_models/minimax_h3_image_pruned_int8_convrot.safetensors",
     },
     {
         "id": "dit_image_int4",
@@ -377,8 +394,8 @@ MODEL_CATALOG: list[dict[str, Any]] = [
         "precision": "int8",
         "badge": "Viggle换人",
         "desc": "官方 Viggle Remake 6 步角色替换底座（支持三视图自由换人与 --pins 关键帧锚定，需 tela v0.4.19+）。",
-        "ms_repo": None,
-        "ms_path": None,
+        "ms_repo": "Viggle/Viggle-Remake",
+        "ms_path": "int8/viggle_remake_swap_pruned_int8_convrot.safetensors",
         "hf_repo": "Viggle/Viggle-Remake",
         "hf_path": "int8/viggle_remake_swap_pruned_int8_convrot.safetensors",
     },
@@ -394,8 +411,8 @@ MODEL_CATALOG: list[dict[str, Any]] = [
         "precision": "int8",
         "badge": "Viggle编辑",
         "desc": "官方 Viggle Remake 6 步视频编辑底座（支持 --pins 关键帧锚定去物体/改场景，需 tela v0.4.19+）。",
-        "ms_repo": None,
-        "ms_path": None,
+        "ms_repo": "Viggle/Viggle-Remake",
+        "ms_path": "int8/viggle_remake_edit_pruned_int8_convrot.safetensors",
         "hf_repo": "Viggle/Viggle-Remake",
         "hf_path": "int8/viggle_remake_edit_pruned_int8_convrot.safetensors",
     },
@@ -491,8 +508,8 @@ MODEL_CATALOG: list[dict[str, Any]] = [
         "role": "codecopsd",
         "badge": "进阶提速",
         "desc": "自动剪除 70% 冗余参考 Token，让单次前向换人去噪提速约 1.8 倍。",
-        "ms_repo": None,
-        "ms_path": None,
+        "ms_repo": "HikariDawn/CodecOPSD-H3-Ref2VA",
+        "ms_path": "codecopsd_minimax_h3_ref2va.safetensors",
         "hf_repo": "HikariDawn/CodecOPSD-H3-Ref2VA",
         "hf_path": "codecopsd_minimax_h3_ref2va.safetensors",
     },
@@ -507,8 +524,8 @@ MODEL_CATALOG: list[dict[str, Any]] = [
         "role": "dwd_adapter",
         "badge": "pi-H3 4步",
         "desc": "配合 FL2VA INT8 + piflow 4步极速生成，直接绕过 Video VAE 解码器。",
-        "ms_repo": None,
-        "ms_path": None,
+        "ms_repo": "Lakonik/pi-H3",
+        "ms_path": "pi_h3_1_5_4step_dwd_adapter_int8_convrot.safetensors",
         "hf_repo": "Lakonik/pi-H3",
         "hf_path": "pi_h3_1_5_4step_dwd_adapter_int8_convrot.safetensors",
     },
@@ -527,8 +544,8 @@ MODEL_CATALOG: list[dict[str, Any]] = [
         "precision": "int8",
         "badge": "极速超分 · ~3s",
         "desc": "原生 C++/CUDA 2D/3D 2倍超分（73帧 1080p→4K级仅约3秒，最低可压至3GB显存；支持独立超分或直出接力）。",
-        "ms_repo": None,
-        "ms_path": None,
+        "ms_repo": "Comfy-Org/RelayVSR",
+        "ms_path": "diffusion_models/relayvsr_x2_lightx2v_int8_convrot.safetensors",
         "hf_repo": "Comfy-Org/RelayVSR",
         "hf_path": "diffusion_models/relayvsr_x2_lightx2v_int8_convrot.safetensors",
     },
@@ -545,8 +562,8 @@ MODEL_CATALOG: list[dict[str, Any]] = [
         "precision": "fp32",
         "badge": "RelayVSR 配套",
         "desc": "RelayVSR ×2 专属轻量 Flash VAE 解码器（仅 122 MB，与 RelayVSR ×2 成套使用）。",
-        "ms_repo": None,
-        "ms_path": None,
+        "ms_repo": "Comfy-Org/RelayVSR",
+        "ms_path": "vae/relayvsr_flash_vae_x2_fp32.safetensors",
         "hf_repo": "Comfy-Org/RelayVSR",
         "hf_path": "vae/relayvsr_flash_vae_x2_fp32.safetensors",
     },
@@ -564,8 +581,8 @@ MODEL_CATALOG: list[dict[str, Any]] = [
         "precision": "int8",
         "badge": "原生 4× 超分 · v0.5.20+",
         "desc": "tela v0.5.20+ 原生 C++/CUDA 4倍超分（一步出 4× 清晰细节，需配套 ×4 Flash VAE）。",
-        "ms_repo": None,
-        "ms_path": None,
+        "ms_repo": "Comfy-Org/RelayVSR",
+        "ms_path": "diffusion_models/relayvsr_x4_int8_convrot.safetensors",
         "hf_repo": "Comfy-Org/RelayVSR",
         "hf_path": "diffusion_models/relayvsr_x4_int8_convrot.safetensors",
     },
@@ -582,8 +599,8 @@ MODEL_CATALOG: list[dict[str, Any]] = [
         "precision": "fp32",
         "badge": "RelayVSR ×4 配套",
         "desc": "RelayVSR ×4 专属轻量 Flash VAE 解码器（仅 122 MB，与 RelayVSR ×4 成套使用）。",
-        "ms_repo": None,
-        "ms_path": None,
+        "ms_repo": "Comfy-Org/RelayVSR",
+        "ms_path": "vae/relayvsr_flash_vae_x4_fp32.safetensors",
         "hf_repo": "Comfy-Org/RelayVSR",
         "hf_path": "vae/relayvsr_flash_vae_x4_fp32.safetensors",
     },
@@ -601,8 +618,8 @@ MODEL_CATALOG: list[dict[str, Any]] = [
         "precision": "bf16",
         "badge": "潜空间二采 · 自然通用",
         "desc": "tela v0.5.20+ 原版 3D-Conv 潜空间二采放大器（动态连贯、质感自然稳健；与 LMS v0.1 二选一使用）。",
-        "ms_repo": None,
-        "ms_path": None,
+        "ms_repo": "LBH-123-AI/Minimax_h3_latent_Upscaler",
+        "ms_path": "minimax_h3_latent_upscaler_3d_conv_v1/minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors",
         "hf_repo": "LBH-123-AI/Minimax_h3_latent_Upscaler",
         "hf_path": "minimax_h3_latent_upscaler_3d_conv_v1/minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors",
     },
@@ -619,8 +636,8 @@ MODEL_CATALOG: list[dict[str, Any]] = [
         "precision": "fp16",
         "badge": "潜空间二采 · 锐度增强",
         "desc": "基于 3D-Conv 用 LMS 锐度集微调 2000 步的社区增强版（边缘更锐利、细节对比度更强；与 3D-Conv v1 二选一使用）。",
-        "ms_repo": None,
-        "ms_path": None,
+        "ms_repo": "Alissonerdx/Minimax-H3-ComfyUI",
+        "ms_path": "latent_upscaler/h3_upscaler_lms_v0.1.safetensors",
         "hf_repo": "Alissonerdx/Minimax-H3-ComfyUI",
         "hf_path": "latent_upscaler/h3_upscaler_lms_v0.1.safetensors",
     },
@@ -658,8 +675,8 @@ MODEL_CATALOG: list[dict[str, Any]] = [
         "precision": "int8",
         "badge": "高质感时序超分",
         "desc": "SeedVR2 3B 2D/3D 超分底座（人物皮肤质感与 3D 时序一致性强），需搭配 SeedVR2 EMA VAE。",
-        "ms_repo": None,
-        "ms_path": None,
+        "ms_repo": "Comfy-Org/SeedVR2",
+        "ms_path": "diffusion_models/seedvr2_3b_int8_convrot.safetensors",
         "hf_repo": "Comfy-Org/SeedVR2",
         "hf_path": "diffusion_models/seedvr2_3b_int8_convrot.safetensors",
     },
@@ -676,8 +693,8 @@ MODEL_CATALOG: list[dict[str, Any]] = [
         "precision": "fp16",
         "badge": "7B 旗舰锐度",
         "desc": "SeedVR2 7B Sharp（Tela 默认自动即时 ConvRot-256 量化为 INT8 运行，也可传 :quant=bf16 跑原精度），需搭配 SeedVR2 EMA VAE。",
-        "ms_repo": None,
-        "ms_path": None,
+        "ms_repo": "Comfy-Org/SeedVR2",
+        "ms_path": "diffusion_models/seedvr2_7b_sharp_fp16.safetensors",
         "hf_repo": "Comfy-Org/SeedVR2",
         "hf_path": "diffusion_models/seedvr2_7b_sharp_fp16.safetensors",
     },
@@ -693,8 +710,8 @@ MODEL_CATALOG: list[dict[str, Any]] = [
         "precision": "fp16",
         "badge": "SeedVR2 配套",
         "desc": "SeedVR2 3B 与 7B Sharp 共用 3D Causal EMA VAE 解码器。",
-        "ms_repo": None,
-        "ms_path": None,
+        "ms_repo": "Comfy-Org/SeedVR2",
+        "ms_path": "vae/seedvr2_ema_vae_fp16.safetensors",
         "hf_repo": "Comfy-Org/SeedVR2",
         "hf_path": "vae/seedvr2_ema_vae_fp16.safetensors",
     },
@@ -860,7 +877,11 @@ def inspect_h3_lora_header(file_path: Path) -> dict[str, Any]:
         return res
     res["is_h3_family"] = True
 
-    bad_keys = [k for k in keys if not k.endswith(LEGAL_TELA_LORA_SUFFIXES)]
+    bad_keys = [
+        k for k in keys
+        if not k.endswith(LEGAL_TELA_LORA_SUFFIXES)
+        and not re.search(r"\.(?:lora_A|lora_B|lora_down|lora_up|lora_mid)\.[^.]+\.weight$", k)
+    ]
     if bad_keys:
         res["reason"] = f"含非标准 LoRA 权重层 ({bad_keys[0]})，属 ComfyUI 专属 Patch，Tela 暂不支持"
         return res
@@ -877,7 +898,7 @@ def inspect_h3_lora_header(file_path: Path) -> dict[str, Any]:
     return res
 
 
-def inspect_safetensors_header(file_path: Path, gpu_cc: int = 0) -> dict[str, Any]:
+def inspect_safetensors_header(file_path: Path, gpu_cc: int = 0, *, tela_version: str = "") -> dict[str, Any]:
     """Reads safetensors JSON header (<2ms) to check completeness, format, and Tela compatibility."""
     info: dict[str, Any] = {
         "valid": False,
@@ -904,6 +925,7 @@ def inspect_safetensors_header(file_path: Path, gpu_cc: int = 0) -> dict[str, An
 
     has_adaln_table = any(("adaln_t_table" in k or "time_embedder.table" in k) for k in keys)
     has_time_embedder = any(("time_embedder." in k and "time_embedder.table" not in k) for k in keys)
+    can_synthesize_adaln = any("time_embedder.proj_in.weight" in k for k in keys)
     has_nvfp4_scales = any("weight_scale_2" in k for k in keys[:150])
     has_int4_qweight = any(("q_weight" in k or "qweight" in k) for k in keys[:150])
     has_audio_proj = any("audio_proj" in k or "audio_out" in k for k in keys)
@@ -935,8 +957,16 @@ def inspect_safetensors_header(file_path: Path, gpu_cc: int = 0) -> dict[str, An
         info["reason"] = "仅含 Block Sidecar（缺 adaln_t_table），非自包含权重；请下载完整版或用 tela quantize 导出"
         return info
 
-    if has_time_embedder and not has_adaln_table and precision not in ("int4", "nvfp4"):
-        info["reason"] = "未剪枝原版（缺 adaln_t_table），Tela 不支持；请使用带 pruned / int4 / nvfp4 的权重"
+    if (
+        has_time_embedder
+        and not has_adaln_table
+        and precision not in ("int4", "nvfp4")
+        and not (can_synthesize_adaln and _tela_supports_unpruned_adaln(tela_version))
+    ):
+        info["reason"] = (
+            "未剪枝原版（缺 adaln_t_table）：tela < 0.5.20 不支持；"
+            "请升级 0.5.20+ 或使用带 pruned / int4 / nvfp4 的权重"
+        )
         return info
 
     if precision == "nvfp4" and gpu_cc > 0 and gpu_cc < 120:
@@ -1318,6 +1348,11 @@ def _tela_supports_ampere_nvfp4(tela_version: str) -> bool:
     return parsed is not None and parsed >= (0, 5, 11)
 
 
+def _tela_supports_unpruned_adaln(tela_version: str) -> bool:
+    parsed = _parse_ver_tuple(tela_version)
+    return parsed is None or parsed >= (0, 5, 20)
+
+
 def inspect_text_encoder_header(
     file_path: Path,
     gpu_cc: int = 0,
@@ -1456,8 +1491,12 @@ def build_bundle_model_ids(precision: str, playstyles: list[str], gpu_cc: int = 
         ids.append("lora_pika_ref2va_6step")
 
     if "image" in base_playstyles:
-        # H3-Image has official NVFP4 (50-series) and universal INT4; INT8 mode uses universal INT4 H3-Image
-        ids.append("dit_image_nvfp4" if (prec == "nvfp4" and (gpu_cc == 0 or gpu_cc >= 120)) else "dit_image_int4")
+        if prec == "nvfp4" and (gpu_cc == 0 or gpu_cc >= 120):
+            ids.append("dit_image_nvfp4")
+        elif prec == "int8":
+            ids.append("dit_image_int8")
+        else:
+            ids.append("dit_image_int4")
 
     if "video" in base_playstyles:
         if prec == "nvfp4":
@@ -1649,7 +1688,7 @@ def scan_models_directory(
                         if not ch["valid"]:
                             continue
                     elif item["category"] == "diffusion_models":
-                        h = inspect_safetensors_header(p, gpu_cc=gpu_cc)
+                        h = inspect_safetensors_header(p, gpu_cc=gpu_cc, tela_version=tela_version)
                         if not h["is_tela_compatible"]:
                             continue
                     elif item["category"] == "text_encoders":
@@ -1690,7 +1729,7 @@ def scan_models_directory(
             key_name = p.name.lower()
             if key_name in seen_dit or p.stat().st_size < 10 * 1024 * 1024:
                 continue
-            h = inspect_safetensors_header(p, gpu_cc=gpu_cc)
+            h = inspect_safetensors_header(p, gpu_cc=gpu_cc, tela_version=tela_version)
             if not h.get("is_h3_family", False):
                 continue
             rel_name = p.name if p.parent == dit_dir else str(p.relative_to(dit_dir)).replace("\\", "/")
@@ -1714,6 +1753,7 @@ def scan_models_directory(
                 "size_gb": round(p.stat().st_size / (1024**3), 2),
                 "role": role,
                 "precision": h["precision"],
+                "has_adaln_table": h.get("has_adaln_table", False),
                 "compatible": h["is_tela_compatible"],
                 "reason": h["reason"],
                 "from_fallback": is_fb,

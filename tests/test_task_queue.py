@@ -6,6 +6,7 @@ extraction, batch seed expansion, persisted task history, and serial batch queue
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -795,8 +796,8 @@ class MultiItemQueueOutputAndGalleryTests(unittest.TestCase):
 
             def fake_run_cmd(cmd: list[str], **kw) -> int:
                 out_arg = cmd[cmd.index("-o") + 1]
-                # Simulate tela.exe failing if given non-ASCII -o directly on Windows
-                if any(ord(ch) > 127 for ch in out_arg):
+                # Simulate legacy tela.exe failing if given non-ASCII -o directly on Windows
+                if os.name == "nt" and any(ord(ch) > 127 for ch in out_arg):
                     return 1
                 out_p = Path(out_arg)
                 out_p.parent.mkdir(parents=True, exist_ok=True)

@@ -151,7 +151,35 @@ _EXIT_CODE_OVERRIDE: int = 0
 STUDIO_DIR = Path(__file__).resolve().parent
 ROOT_DIR = STUDIO_DIR.parent
 BIN_DIR = ROOT_DIR / "bin"
-TELA_EXE = BIN_DIR / ("tela.exe" if os.name == "nt" else "tela")
+
+
+def _find_tela_executable() -> Path:
+    exe_name = "tela.exe" if os.name == "nt" else "tela"
+    explicit = os.environ.get("TELA_BIN") or os.environ.get("TELA_EXE")
+    if explicit:
+        return Path(os.path.expandvars(explicit)).expanduser().resolve()
+    candidates = [BIN_DIR / exe_name]
+    if os.environ.get("TELA_ROOT"):
+        candidates.insert(0, Path(os.environ["TELA_ROOT"]).expanduser() / "bin" / exe_name)
+    found = shutil.which("tela")
+    if found:
+        candidates.append(Path(found))
+    if os.name != "nt":
+        candidates.extend([
+            Path.home() / ".local" / "bin" / exe_name,
+            *sorted(
+                (Path.home() / "workspace" / "cpp_projects" / "tela" / "build").glob(f"*/{exe_name}"),
+                key=lambda p: p.stat().st_mtime_ns if p.exists() else 0,
+                reverse=True,
+            ),
+        ])
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return candidates[0]
+
+
+TELA_EXE = _find_tela_executable()
 OUTPUT_DIR = ROOT_DIR / "outputs"
 UPLOAD_DIR = OUTPUT_DIR / "uploads"
 CONFIG_FILE = ROOT_DIR / "studio_config.json"
@@ -545,6 +573,13 @@ def _tela_runtime_env(cfg: dict[str, Any]) -> dict[str, str]:
         env["TELA_MODELS"] = _win_short_path(models_dir_env) or models_dir_env
     if not bool(cfg.get("comfyui_fallback", True)):
         env["COMFYUI_MODELS"] = "off"
+    if os.name != "nt":
+        ffmpeg = find_tool("ffmpeg")
+        ffprobe = find_tool("ffprobe")
+        if ffmpeg:
+            env["TELA_FFMPEG"] = ffmpeg
+        if ffprobe:
+            env["TELA_FFPROBE"] = ffprobe
     return env
 
 
@@ -919,14 +954,30 @@ def probe_ffmpeg_capabilities() -> dict[str, Any]:
 def find_tool(name: str, *, refresh_path: bool = True) -> str:
     exe_name = f"{name}.exe" if os.name == "nt" else name
     local_bin = BIN_DIR / exe_name
-    if local_bin.is_file():
+    if local_bin.is_file() and (os.name == "nt" or _probe_exe_output(str(local_bin), ["-version"], timeout_sec=3.0)[0]):
         return str(local_bin)
-    found = shutil.which(name)
-    if found:
-        return found
-    if refresh_path:
-        refresh_windows_path()
-        return shutil.which(name) or ""
+    if os.name == "nt":
+        found = shutil.which(name)
+        if found:
+            return found
+        if refresh_path:
+            refresh_windows_path()
+            return shutil.which(name) or ""
+        return ""
+    # Skip broken PATH entries (for example a non-static ffmpeg missing a shared library).
+    seen: set[str] = set()
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        directory = entry or os.curdir
+        candidate = Path(directory) / exe_name
+        try:
+            key = str(candidate.resolve())
+        except OSError:
+            continue
+        if key in seen or not candidate.is_file() or not os.access(candidate, os.X_OK):
+            continue
+        seen.add(key)
+        if _probe_exe_output(str(candidate), ["-version"], timeout_sec=3.0)[0]:
+            return str(candidate)
     return ""
 
 
@@ -1313,11 +1364,10 @@ def inspect_nvidia_driver(device: int | None = None) -> dict[str, Any]:
         "driver_warn": "",
         "message": "待检测",
     }
-    if os.name != "nt":
-        return res
     if not _find_nvidia_smi():
         res["driver_ok"] = False
-        res["message"] = "未检测到 NVIDIA 显卡驱动（请先安装 NVIDIA 官方驱动 572+）"
+        minimum_driver = "572+" if os.name == "nt" else "570+"
+        res["message"] = f"未检测到 NVIDIA 显卡驱动（请先安装 NVIDIA 官方驱动 {minimum_driver}）"
         return res
     try:
         gpus = enumerate_nvidia_gpus()
@@ -1334,9 +1384,10 @@ def inspect_nvidia_driver(device: int | None = None) -> dict[str, Any]:
                 major = int(ver_str.split(".")[0])
                 if major < 570:
                     res["driver_ok"] = False
-                    res["driver_warn"] = f"当前驱动 {ver_str} 低于 CUDA 12.8 要求，请升级至 NVIDIA 572+ 驱动"
+                    recommended = "572+" if os.name == "nt" else "570+"
+                    res["driver_warn"] = f"当前驱动 {ver_str} 低于 CUDA 12.8 要求，请升级至 NVIDIA {recommended} 驱动"
                     res["message"] = res["driver_warn"]
-                elif major < 572:
+                elif major < 572 and os.name == "nt":
                     res["driver_ok"] = True
                     res["driver_warn"] = f"当前驱动 {ver_str} 建议升级至 572+ 以获得完整 CUDA 12.8 支持"
                     res["message"] = f"{g['name']} ({g['vram_total_gb']:.0f}GB) · 驱动 {ver_str}"
@@ -1584,6 +1635,9 @@ def _is_gpu_cc_supported(
         if isinstance(tela_caps, dict) and "turing_sm75" in tela_caps:
             return bool(tela_caps["turing_sm75"])
         return tela_version_at_least(tela_version, (0, 5, 20))
+    if cc >= 70:
+        # Volta support depends on a self-compiled sm_70 build; the UI advisory says so.
+        return tela_version_at_least(tela_version, (0, 5, 20))
     return False
 
 
@@ -1741,6 +1795,7 @@ def run_tela_doctor(models_dir: str = "", device: int | None = None) -> dict[str
     tela_ver = get_tela_version()
     info: dict[str, Any] = {
         "tela_exists": TELA_EXE.is_file(),
+        "tela_path": str(TELA_EXE),
         "tela_version": tela_ver,
         "tela_caps": compute_tela_capabilities(tela_ver, probe_cli=True),
         "abi_version": 0,
@@ -3435,6 +3490,7 @@ def resolve_auto_checkpoint_and_lora(
     extra_roots: list[Path] | None = None,
     tela_version: str = "",
     allow_same_family_role_map: bool = False,
+    require_pruned_adaln: bool = False,
 ) -> tuple[str, str]:
     """Resolves 'auto' checkpoint/LoRA while 100% respecting any explicit user selection."""
     scan = scan_models_directory(
@@ -3448,6 +3504,11 @@ def resolve_auto_checkpoint_and_lora(
 
     def _pick_dit(role: str) -> str:
         cands = [d for d in dits if d["role"] == role]
+        if require_pruned_adaln:
+            cands = [
+                d for d in cands
+                if d.get("has_adaln_table", "pruned" in str(d.get("filename") or "").lower())
+            ]
         if prefer_precision:
             p_hit = next((d["filename"] for d in cands if d.get("precision") == prefer_precision), "")
             if p_hit:
@@ -3476,7 +3537,11 @@ def resolve_auto_checkpoint_and_lora(
                 "ref2va": "minimax-h3-ref2va-nvfp4.safetensors" if gpu_cc >= 120 else "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
                 "remake_swap": "viggle_remake_swap_pruned_int8_convrot.safetensors",
                 "remake_edit": "viggle_remake_edit_pruned_int8_convrot.safetensors",
-                "image": "minimax-h3-image-nvfp4.safetensors" if gpu_cc >= 120 else "minimax-h3-image-int4.safetensors",
+                "image": (
+                    "minimax-h3-image-nvfp4.safetensors" if gpu_cc >= 120
+                    else "minimax_h3_image_pruned_int8_convrot.safetensors" if 0 < gpu_cc < 86
+                    else "minimax-h3-image-int4.safetensors"
+                ),
             }
             final_ckpt = fallback_map.get(prefer_role, fallback_map["fl2va"])
         elif prefer_role in ("remake_swap", "remake_edit"):
@@ -4711,8 +4776,9 @@ def _validate_l0_l2_l3_common(
 
     # L0: GPU architecture & hardware quant gates
     turing_ok = _is_gpu_cc_supported(75, tela_version=tela_version, tela_caps=tela_caps)
+    volta_ok = _is_gpu_cc_supported(70, tela_version=tela_version, tela_caps=tela_caps)
     if gpu_cc > 0 and not _is_gpu_cc_supported(gpu_cc, tela_version=tela_version, tela_caps=tela_caps):
-        min_sm = "75" if turing_ok else "86"
+        min_sm = "70" if volta_ok else ("75" if turing_ok else "86")
         _add_conflict(
             conflicts,
             cid="gpu_unsupported",
@@ -4722,7 +4788,20 @@ def _validate_l0_l2_l3_common(
             message=(
                 f"当前显卡架构 sm_{gpu_cc} 不受当前 Tela 内核支持"
                 f"（{'升级 tela v0.5.20+ 并使用含 sm_75 编译版可支持 Turing；' if 75 <= gpu_cc < 86 and not turing_ok else ''}"
+                f"{'升级 tela v0.5.20+ 并使用含 sm_70 编译版可支持 Volta；' if 70 <= gpu_cc < 75 and not volta_ok else ''}"
                 f"需 sm_{min_sm}+）。"
+            ),
+        )
+    elif 70 <= gpu_cc < 75:
+        _add_conflict(
+            conflicts,
+            cid="gpu_volta_sm70_advisory",
+            layer="L0",
+            severity="warn",
+            hard=False,
+            message=(
+                f"当前显卡为 Volta 架构 (sm_{gpu_cc})：需使用 tela v0.5.20+ 且包含 sm_70 的自编译构建；"
+                "官方预编译包和 NVFP4/FP8 等新特性不适用于 V100。"
             ),
         )
     elif 75 <= gpu_cc < 86:
@@ -4734,7 +4813,7 @@ def _validate_l0_l2_l3_common(
             hard=False,
             message=(
                 f"当前显卡为 Turing 架构 (sm_{gpu_cc})：tela v0.5.20 已新增 Turing 编译与运行时兼容，"
-                "但 GitHub 官方预编译发布包仅含 sm_86/89/120，运行 Turing 需使用含 sm_75 的自编译 tela.exe。"
+                "但 GitHub 官方预编译发布包仅含 sm_86/89/120，运行 Turing 需使用含 sm_75 的自编译 tela。"
             ),
         )
     dq = (dit_quant or "auto").strip().lower()
@@ -6954,6 +7033,7 @@ def compile_video_plan(
         extra_roots=extra_roots,
         tela_version=tela_ver,
         allow_same_family_role_map=(submode == "shots" and follow_first),
+        require_pruned_adaln=has_dwd or has_cn_vid,
     )
     vid_extra_loras = _normalize_extra_loras(
         getattr(req, "extra_loras", None),
@@ -7984,6 +8064,7 @@ def compile_swap_plan(
         allow_missing_for_preview=is_preview,
         extra_roots=extra_roots,
         tela_version=tela_ver,
+        require_pruned_adaln=has_cn_swap and not is_remake,
     )
 
     scan_rm = scan_models_directory(
@@ -9450,7 +9531,7 @@ def _parse_comfy_workflow_json(raw_json: str, models_dir: str = "", gpu_cc: int 
     suggested_name = "导入的 ComfyUI 配方"
     extracted_prompt = ""
 
-    scan = scan_models_directory(Path(models_dir) if models_dir else None, gpu_cc=gpu_cc)
+    scan = scan_models_directory(Path(models_dir) if models_dir else None, gpu_cc=gpu_cc, tela_version=get_tela_version())
     installed_tes: dict[str, str] = {}
     for t in scan.get("available_text_encoders", []):
         fn = str(t.get("filename") or "")
@@ -10555,6 +10636,7 @@ def api_status() -> dict[str, Any]:
             "commit_avail_gb": doctor["commit_avail_gb"],
             "pagefile_gb": doctor["pagefile_gb"],
             "tela_exe_ok": TELA_EXE.is_file(),
+            "tela_path": str(TELA_EXE),
             "cublas_ok": cuda_info["ok"],
             "cuda_toolkit": cuda_info.get("toolkit", "cu12"),
             "cuda_missing_dlls": cuda_info["missing_dlls"],
@@ -10816,6 +10898,19 @@ def api_parse_comfy_recipe(req: ComfyParseReq) -> dict[str, Any]:
 @app.post("/api/pick-folder")
 def api_pick_folder(request: Request) -> dict[str, str]:
     if os.name != "nt":
+        title = message("请选择文件夹", request_language(request.headers.get("accept-language", "")))
+        for cmd in (
+            ["zenity", "--file-selection", "--directory", f"--title={title}"],
+            ["kdialog", "--getexistingdirectory", str(Path.home()), f"--title={title}"],
+        ):
+            if not shutil.which(cmd[0]):
+                continue
+            try:
+                proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+                if proc.returncode == 0:
+                    return {"path": (proc.stdout or "").strip()}
+            except (OSError, subprocess.TimeoutExpired):
+                continue
         return {"path": ""}
     title = message("请选择文件夹", request_language(request.headers.get("accept-language", ""))).replace("'", "''")
     ps_script = (
@@ -11710,6 +11805,12 @@ def _worker_fix_ffmpeg(force_upgrade: bool = False) -> dict[str, Any]:
                     archive_path.unlink()
                 except OSError:
                     pass
+
+    if os.name != "nt":
+        raise RuntimeError(
+            "未找到可用的完整 FFmpeg/ffprobe。请通过系统包管理器安装含 libx264/libx265 的版本"
+            "（Ubuntu/Debian: sudo apt install ffmpeg），并确认其所在目录在 PATH 中。"
+        )
 
     TASKS.log("尝试调用 winget 兜底安装 FFmpeg ...")
     rc = TASKS.run_cmd([

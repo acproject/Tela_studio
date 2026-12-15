@@ -286,6 +286,66 @@ class ModelRegistryV0520Tests(unittest.TestCase):
             _write_dial_stub(dial_bad_dt, family="minimax_h3", dtype="F32", shape=[5376])
             self.assertFalse(model_registry.inspect_dial_header(dial_bad_dt)["valid"])
 
+    def test_auto_checkpoint_can_require_pruned_adaln(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mdir = Path(tmp) / "models"
+            _write_base_models(mdir)
+            unpruned = mdir / "diffusion_models" / "MiniMax-H3-Ref2VA-int8_convrot.safetensors"
+            pruned = mdir / "diffusion_models" / "minimax_h3_ref2va_pruned_int8_convrot.safetensors"
+            ref_tensors = {
+                "adaln_t_table": {"dtype": "BF16", "shape": [1], "data_offsets": [0, 2]},
+                "time_embedder.proj_in.weight": {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]},
+                "blocks.0.attn.qkv_proj.weight": {"dtype": "I8", "shape": [1], "data_offsets": [0, 1]},
+                "audio_proj.weight": {"dtype": "BF16", "shape": [1], "data_offsets": [0, 2]},
+            }
+            _write_dummy_safetensors(pruned, tensors=ref_tensors)
+            with pruned.open("r+b") as f:
+                f.truncate(12 * 1024 * 1024)
+            unpruned.write_bytes(pruned.read_bytes())
+            with unpruned.open("r+b") as f:
+                header_len = struct.unpack("<Q", f.read(8))[0]
+                header = json.loads(f.read(header_len))
+                header.pop("adaln_t_table", None)
+                encoded = json.dumps(header, ensure_ascii=False).encode("utf-8")
+                f.seek(0)
+                f.write(struct.pack("<Q", len(encoded)))
+                f.write(encoded)
+                f.truncate(12 * 1024 * 1024)
+
+            common = dict(
+                models_dir=str(mdir), requested_ckpt="auto", requested_lora="none",
+                prefer_role="ref2va", gpu_cc=70, prefer_precision="int8", tela_version="0.5.20",
+            )
+            picked_any, _ = studio_app.resolve_auto_checkpoint_and_lora(**common)
+            picked_pruned, _ = studio_app.resolve_auto_checkpoint_and_lora(**common, require_pruned_adaln=True)
+            self.assertEqual(picked_pruned, pruned.name)
+            self.assertNotEqual(picked_any, picked_pruned)
+
+    def test_unpriced_adaln_and_peft_default_lora_compatibility(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ckpt = root / "diffusion_models" / "minimax_h3_fl2va_int8_convrot.safetensors"
+            tensors = {
+                "time_embedder.proj_in.weight": {"dtype": "F32", "shape": [16, 8], "data_offsets": [0, 512]},
+                "blocks.0.attn.qkv_proj.weight": {"dtype": "I8", "shape": [16, 8], "data_offsets": [512, 640]},
+            }
+            _write_dummy_safetensors(ckpt, tensors=tensors)
+            old = model_registry.inspect_safetensors_header(ckpt, tela_version="0.5.19")
+            new = model_registry.inspect_safetensors_header(ckpt, tela_version="0.5.20")
+            self.assertFalse(old["is_tela_compatible"], old)
+            self.assertTrue(new["is_tela_compatible"], new)
+
+            lora = root / "loras" / "minimax_h3_fl2v_turbo_bf16.safetensors"
+            _write_dummy_safetensors(lora, tensors={
+                "transformer.blocks.0.attn.to_q.lora_A.default.weight": {
+                    "dtype": "BF16", "shape": [2, 8], "data_offsets": [0, 32],
+                },
+                "transformer.blocks.0.attn.to_q.lora_B.default.weight": {
+                    "dtype": "BF16", "shape": [8, 2], "data_offsets": [32, 64],
+                },
+            })
+            self.assertTrue(model_registry.inspect_h3_lora_header(lora)["valid_tela_lora"])
+
     def test_scan_models_directory_finds_x4_latent_upscaler_controlnet_and_both_dial_dirs(self):
         with tempfile.TemporaryDirectory() as tmp:
             mdir = Path(tmp) / "models"
@@ -337,8 +397,37 @@ class CapabilitiesTuringAndDoctorV0520Tests(unittest.TestCase):
 
         self.assertFalse(studio_app._is_gpu_cc_supported(75, tela_version="0.5.19"))
         self.assertTrue(studio_app._is_gpu_cc_supported(75, tela_version="0.5.20"))
+        self.assertFalse(studio_app._is_gpu_cc_supported(70, tela_version="0.5.19"))
+        self.assertTrue(studio_app._is_gpu_cc_supported(70, tela_version="0.5.20"))
         self.assertFalse(studio_app._is_gpu_cc_supported(61, tela_version="0.5.20"))
         self.assertTrue(studio_app._is_gpu_cc_supported(86, tela_version="0.5.19"))
+
+    def test_volta_sm70_advisory_and_engine_env_discovery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mdir = Path(tmp) / "models"
+            _write_base_models(mdir)
+            plan = studio_app.compile_video_plan(
+                studio_app.VideoGenReq(prompt="A red cube on a white table", steps=8),
+                _cfg(mdir),
+                _doc("0.5.20", gpu_cc=70),
+                is_preview=True,
+            )
+            conflicts = {c["id"]: c for c in plan["conflicts"]}
+            self.assertIn("gpu_volta_sm70_advisory", conflicts)
+            self.assertFalse(conflicts["gpu_volta_sm70_advisory"]["hard"])
+            self.assertNotIn("gpu_unsupported", conflicts)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            engine = Path(tmp) / "custom-tela"
+            engine.write_bytes(b"")
+            with patch.dict(os.environ, {"TELA_BIN": str(engine)}, clear=False):
+                self.assertEqual(studio_app._find_tela_executable(), engine)
+
+        if os.name != "nt":
+            with patch.object(studio_app, "find_tool", side_effect=lambda name: f"/usr/bin/{name}"):
+                env = studio_app._tela_runtime_env({"comfyui_fallback": True})
+            self.assertEqual(env["TELA_FFMPEG"], "/usr/bin/ffmpeg")
+            self.assertEqual(env["TELA_FFPROBE"], "/usr/bin/ffprobe")
 
     def test_turing_sm75_advisory_and_attn_fp8_guard(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -826,6 +915,7 @@ class ControlNetDialsRefsSparkTests(unittest.TestCase):
             rm_req = studio_app.RefModBuildReq(name="hero_char", ref_items=[str(img_ref)], ref_size_mode="max")
             self.assertEqual(rm_req.ref_size_mode, "max")
 
+    @unittest.skipUnless(os.name == "nt", "Windows path staging uses WindowsPath semantics")
     def test_windows_gbk_staging_preserves_modifiers_across_v0520_flags(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "中文工程"

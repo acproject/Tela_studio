@@ -4558,5 +4558,18 @@
   "渲染后将裁回精确": "will trim back after render to exact",
   "起始秒": "Start second",
   "起完整取段": "full clip from start",
-  "重绘底板": "Inpaint canvas"
+  "重绘底板": "Inpaint canvas",
+  "且包含": "and includes",
+  "的自编译构建": "custom build",
+  "官方预编译包和": "official prebuilt packages and",
+  "等新特性不适用于": "and other new features are unavailable on",
+  "或使用带": "or use a checkpoint with",
+  "未找到可用的完整": "No working full",
+  "请通过系统包管理器安装含": "Please use your system package manager to install a build with",
+  "的版本": "build",
+  "并确认其所在目录在": "and make sure its directory is in",
+  "全卡": "all GPUs",
+  "适用于": "suitable for",
+  "的实验性": "experimental",
+  "后端及其他受支持": "backend and other supported"
 }

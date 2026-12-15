@@ -12261,8 +12261,8 @@ function renderModelManager() {
     },
     {
       id: 'image', title: '16MP 超清生图',
-      sub: (mgrPrec === 'nvfp4' && doc.is_blackwell) ? '真 H3-Image NVFP4 (6步 PDD)' : '真 H3-Image INT4 (6步 PDD)',
-      ids: [(mgrPrec === 'nvfp4' && doc.is_blackwell) ? 'dit_image_nvfp4' : 'dit_image_int4']
+      sub: (mgrPrec === 'nvfp4' && doc.is_blackwell) ? '真 H3-Image NVFP4 (6步 PDD)' : (mgrPrec === 'int8' ? '真 H3-Image INT8 (6步 PDD)' : '真 H3-Image INT4 (6步 PDD)'),
+      ids: [(mgrPrec === 'nvfp4' && doc.is_blackwell) ? 'dit_image_nvfp4' : (mgrPrec === 'int8' ? 'dit_image_int8' : 'dit_image_int4')]
     },
     {
       id: 'video', title: '文生视频 & 首尾帧',

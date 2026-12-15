@@ -421,6 +421,7 @@ class FfmpegAndPathInstallerTests(unittest.TestCase):
             self.assertFalse(ok_bad)
             self.assertEqual((bdir / "ffmpeg.exe").read_bytes(), b"GOOD_OLD")
 
+    @unittest.skipUnless(os.name == "nt", "winreg persistence requires Windows path semantics")
     def test_persistent_windows_path_and_probe_capabilities(self):
         with tempfile.TemporaryDirectory() as tmp:
             fake_bin = Path(tmp) / "bin"
