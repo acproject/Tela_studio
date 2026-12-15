@@ -16,6 +16,7 @@ studio_recipes.json
 studio_prompts.json
 studio_task_history.json
 outputs/
+.gpu-instances/
 models/
 dist_fan_bundle/
 

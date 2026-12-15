@@ -402,6 +402,28 @@ class CapabilitiesTuringAndDoctorV0520Tests(unittest.TestCase):
         self.assertFalse(studio_app._is_gpu_cc_supported(61, tela_version="0.5.20"))
         self.assertTrue(studio_app._is_gpu_cc_supported(86, tela_version="0.5.19"))
 
+    def test_gpu_worker_config_inherits_models_without_secrets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "root"
+            state = root / ".gpu-instances" / "gpu1"
+            root.mkdir(parents=True)
+            (root / "studio_config.json").write_text(json.dumps({
+                "models_dir": "/shared/models",
+                "vram_budget_custom_gb": 24,
+                "llm_api_key": "secret",
+                "mcp_lan_enabled": True,
+            }), encoding="utf-8")
+            with patch.object(studio_app, "ROOT_DIR", root), \
+                 patch.object(studio_app, "STUDIO_STATE_DIR", state), \
+                 patch.object(studio_app, "CONFIG_FILE", state / "studio_config.json"), \
+                 patch.dict(os.environ, {"TELA_GPU": "1"}, clear=False):
+                cfg = studio_app.load_config()
+            self.assertEqual(cfg["models_dir"], "/shared/models")
+            self.assertEqual(cfg["gpu_device"], 1)
+            self.assertEqual(cfg["vram_budget_custom_gb"], 24.0)
+            self.assertEqual(cfg["llm_api_key"], "")
+            self.assertFalse(cfg["mcp_lan_enabled"])
+
     def test_volta_sm70_advisory_and_engine_env_discovery(self):
         with tempfile.TemporaryDirectory() as tmp:
             mdir = Path(tmp) / "models"

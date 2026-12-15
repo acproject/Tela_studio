@@ -180,12 +180,16 @@ def _find_tela_executable() -> Path:
 
 
 TELA_EXE = _find_tela_executable()
-OUTPUT_DIR = ROOT_DIR / "outputs"
+# Each GPU worker gets an isolated state root so separate queue threads and
+# histories cannot overwrite one another. Model weights remain shared.
+STUDIO_STATE_DIR = Path(os.environ.get("TELA_STUDIO_STATE_DIR", str(ROOT_DIR))).expanduser().resolve()
+OUTPUT_DIR = Path(os.environ.get("TELA_STUDIO_OUTPUT_DIR", str(STUDIO_STATE_DIR / "outputs"))).expanduser().resolve()
 UPLOAD_DIR = OUTPUT_DIR / "uploads"
-CONFIG_FILE = ROOT_DIR / "studio_config.json"
-RECIPES_FILE = ROOT_DIR / "studio_recipes.json"
-PROMPTS_FILE = ROOT_DIR / "studio_prompts.json"
-TASK_HISTORY_FILE = ROOT_DIR / "studio_task_history.json"
+CONFIG_FILE = STUDIO_STATE_DIR / "studio_config.json"
+RECIPES_FILE = STUDIO_STATE_DIR / "studio_recipes.json"
+PROMPTS_FILE = STUDIO_STATE_DIR / "studio_prompts.json"
+TASK_HISTORY_FILE = STUDIO_STATE_DIR / "studio_task_history.json"
+STUDIO_STATE_DIR.mkdir(parents=True, exist_ok=True)
 
 BIN_DIR.mkdir(parents=True, exist_ok=True)
 for sub in ("images", "videos", "swaps", "upscales", "uploads", "cache"):
@@ -515,9 +519,24 @@ def load_config() -> dict[str, Any]:
         "expert_override_default": False,
     }
     with _CONFIG_IO_LOCK:
-        if CONFIG_FILE.is_file():
+        config_path = CONFIG_FILE
+        if not config_path.is_file() and STUDIO_STATE_DIR != ROOT_DIR:
+            # New GPU workers inherit local model/render defaults, not secrets or LAN services.
+            inherited = ROOT_DIR / "studio_config.json"
+            if inherited.is_file():
+                try:
+                    saved = json.loads(_read_text_utf8_or_gbk(inherited))
+                    if isinstance(saved, dict):
+                        for key, value in saved.items():
+                            if not any(token in key for token in ("api_key", "token", "mcp_lan")):
+                                cfg[key] = value
+                        cfg["onboarding_done"] = True
+                        cfg["gpu_device"] = 0
+                except Exception:
+                    pass
+        if config_path.is_file():
             try:
-                saved = json.loads(_read_text_utf8_or_gbk(CONFIG_FILE))
+                saved = json.loads(_read_text_utf8_or_gbk(config_path))
                 if isinstance(saved, dict):
                     cfg.update(saved)
                     if "text_quant" not in saved and saved.get("text_int4"):
@@ -525,7 +544,7 @@ def load_config() -> dict[str, Any]:
             except Exception:
                 pass
     cfg["user_ui_mode"] = "pro" if str(cfg.get("user_ui_mode") or "").strip().lower() == "pro" else "beginner"
-    cfg["gpu_device"] = max(0, _safe_int(cfg.get("gpu_device"), 0))
+    cfg["gpu_device"] = max(0, _safe_int(os.environ.get("TELA_GPU", cfg.get("gpu_device")), 0))
     cfg["vram_policy"] = _normalize_vram_policy(cfg.get("vram_policy"))
     cfg["vram_budget_mode"] = _normalize_vram_budget_mode(cfg.get("vram_budget_mode"))
     cfg["vram_budget_custom_gb"] = max(0.0, round(_safe_float(cfg.get("vram_budget_custom_gb"), 0.0), 1))
@@ -16494,14 +16513,20 @@ def api_mcp_firewall(req: McpFirewallReq) -> dict[str, Any]:
 # ==============================================================================
 # Standalone Window Launcher & Entrypoint
 # ==============================================================================
+def _can_bind_listen_port(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind(("127.0.0.1", port))
+            return True
+        except OSError:
+            return False
+
+
 def _find_free_port(preferred: int = 17860) -> int:
     for port in range(preferred, preferred + 30):
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            try:
-                s.bind(("127.0.0.1", port))
-                return port
-            except OSError:
-                continue
+        if _can_bind_listen_port(port):
+            return port
     return preferred
 
 
@@ -16513,12 +16538,8 @@ def _resolve_listen_port() -> int:
             # During supervised restart, wait briefly for the previous worker socket to close
             deadline = time.monotonic() + 3.5
             while time.monotonic() < deadline:
-                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-                    try:
-                        s.bind(("127.0.0.1", pinned))
-                        return pinned
-                    except OSError:
-                        pass
+                if _can_bind_listen_port(pinned):
+                    return pinned
                 time.sleep(0.15)
             return _find_free_port(pinned)
     return _find_free_port(17860)
