@@ -374,8 +374,8 @@ class ModelRegistryV0520Tests(unittest.TestCase):
 
 class CapabilitiesTuringAndDoctorV0520Tests(unittest.TestCase):
     def test_capabilities_version_matrix_and_turing_support(self):
-        self.assertEqual(studio_app.STUDIO_VERSION, "0.4.14")
-        self.assertEqual(studio_app.BEST_TELA_VERSION, "0.5.20")
+        self.assertEqual(studio_app.STUDIO_VERSION, "0.5.1")
+        self.assertEqual(studio_app.BEST_TELA_VERSION, "0.5.21")
 
         caps_19 = studio_app.compute_tela_capabilities("0.5.19", probe_cli=False)
         caps_20 = studio_app.compute_tela_capabilities("0.5.20", probe_cli=False)
@@ -1063,6 +1063,8 @@ class SeedAndFiveSecondDurationFixTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             mdir = Path(tmp) / "models"
             _write_base_models(mdir)
+            fake_tela = Path(tmp) / "tela.exe"
+            fake_tela.write_bytes(b"stub")
             cfg = _cfg(mdir)
             doc = _doc("0.5.20")
             captured: list[list[dict]] = []
@@ -1073,7 +1075,9 @@ class SeedAndFiveSecondDurationFixTests(unittest.TestCase):
 
             req1 = studio_app.VideoGenReq(prompt="single random test", seed=-1, batch_count=1)
             req4 = studio_app.VideoGenReq(prompt="quad random test", seed=-1, batch_count=4, batch_seed_mode="random")
-            with patch.object(studio_app.QUEUE_CTRL, "enqueue_render_batch", side_effect=fake_enqueue_batch), \
+            with patch.object(studio_app, "TELA_EXE", fake_tela), \
+                 patch.object(studio_app, "check_cublas_installed", return_value=True), \
+                 patch.object(studio_app.QUEUE_CTRL, "enqueue_render_batch", side_effect=fake_enqueue_batch), \
                  patch.object(studio_app.QUEUE_CTRL, "snapshot", return_value={"active": None, "pending": []}):
                 studio_app._enqueue_render_batch("video", req1, cfg, doc, source="webui")
                 studio_app._enqueue_render_batch("video", req4, cfg, doc, source="webui")

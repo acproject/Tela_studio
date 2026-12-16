@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from studio import app as studio_app
 from studio import model_registry
+from tests._source_helpers import read_frontend_corpus
 
 
 def _write_dummy_safetensors(path: Path, meta: dict | None = None, tensors: dict | None = None) -> None:
@@ -564,14 +565,14 @@ class AntiRepetitionAndReleaseV041Tests(unittest.TestCase):
         self.assertIn("多出窗口将复用原提示词", joined)
 
         root = Path(__file__).resolve().parents[1]
-        self.assertEqual(studio_app.STUDIO_VERSION, "0.4.14")
+        self.assertEqual(studio_app.STUDIO_VERSION, "0.5.1")
         self.assertEqual(studio_app.RECOMMENDED_TELA_VERSION, "0.5.1")
-        self.assertEqual(studio_app.BEST_TELA_VERSION, "0.5.20")
+        self.assertEqual(studio_app.BEST_TELA_VERSION, "0.5.21")
         bat_txt = (root / "启动Tela创作中台.bat").read_text(encoding="utf-8")
-        self.assertIn("Tela Studio v0.4.14", bat_txt)
+        self.assertIn("Tela Studio v0.5.1", bat_txt)
         for loc in ("en.json", "zh-CN.json", "zh-TW.json"):
             data = json.loads((root / "studio/static/locales" / loc).read_text(encoding="utf-8"))
-            self.assertIn("v0.4.14", data["bootstrap.title"], loc)
+            self.assertIn("v0.5.1", data["bootstrap.title"], loc)
 
     def test_storyboard_shots_first_last_frame_refmod_and_ref_mutex(self):
         norm, errs = studio_app._normalize_shots_payload([
@@ -656,9 +657,11 @@ class ReleaseV043AndTela058Tests(unittest.TestCase):
         caps_0519 = studio_app.compute_tela_capabilities("0.5.19")
         self.assertTrue(caps_0519["recommend_upgrade_best"])
         caps_0520 = studio_app.compute_tela_capabilities("0.5.20")
-        self.assertFalse(caps_0520["recommend_upgrade_best"])
+        self.assertTrue(caps_0520["recommend_upgrade_best"])
         self.assertTrue(caps_0520["turing_sm75"])
         self.assertTrue(caps_0520["latent_upscaler"])
+        caps_0521 = studio_app.compute_tela_capabilities("0.5.21")
+        self.assertFalse(caps_0521["recommend_upgrade_best"])
 
         caps_051 = studio_app.compute_tela_capabilities("0.5.1")
         self.assertFalse(caps_051["needs_upgrade"])
@@ -1456,7 +1459,7 @@ class ReleaseV047UpscalerAndAuditFixesTests(unittest.TestCase):
             self.assertEqual(img_plan["cmd"][img_plan["cmd"].index("--size") + 1], "3040x1312")
 
         import re
-        html = (Path(studio_app.STUDIO_DIR) / "static" / "index.html").read_text(encoding="utf-8")
+        html = read_frontend_corpus(Path(studio_app.STUDIO_DIR).parent)
         for sel_id in ("bSwapAspect", "pSwapAspect", "bVidAspect", "pVidAspect", "bImgAspect", "pImgAspect"):
             m = re.search(rf'<select[^>]*id="{sel_id}"[^>]*>(.*?)</select>', html, re.S)
             self.assertIsNotNone(m, sel_id)

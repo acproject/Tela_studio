@@ -6,6 +6,69 @@
 
 ---
 
+## v0.5.1（2026-12-15）
+
+### 启动可靠性、ES 模块 MIME 加固与静态资源防缓存
+- **Windows 注册表 `.js` MIME 纠偏与启动容错（`studio/app.py`、`studio/static/index.html`、`studio/static/js/*`）**：
+  - 主动覆盖 Windows 注册表被污染的 `.js` `text/plain` 映射，确保 FastAPI 始终以标准 `application/javascript` 下发原生 ES 模块。
+  - 新增 `studio/app.py` 直接运行 `sys.path` 兜底、旧版 Chromium 兼容 Polyfill（`Object.hasOwn` / `Array.prototype.at` / `String.prototype.replaceAll`）、静态资源 `?v=0.5.1` 防缓存参数、弹性弹窗容错（`openModal`）及 8 秒启动诊断看门狗。
+
+### 显存与缩略图优化、自动关机、通知及社区 PR 合入
+- **轻量 `/api/thumb` JPEG 缩略图缓存与舞台 `<video>` 解码器显存释放（[PR #50](https://github.com/panxxpan/Tela-H3-Studio/pull/50)，感谢 [@pokedo0](https://github.com/pokedo0)）**：
+  - 画廊改用 `/api/thumb` 按需 JPEG 缩略图缓存与 `<img loading="lazy">`，杜绝列表页视频解码器堆积；切图/清屏时在保护画中画（PiP）的前提下释放舞台 `<video>` 解码显存并复用 DOM 节点。
+- **队列完成后自动关机、统一桌面通知、0.1 MP 试片、作品收藏与舞台参数折叠面板（[PR #52](https://github.com/panxxpan/Tela-H3-Studio/pull/52)、[PR #51](https://github.com/panxxpan/Tela-H3-Studio/pull/51)，感谢 [@pokedo0](https://github.com/pokedo0)、[@chenyufei434-glitch](https://github.com/chenyufei434-glitch)）**：
+  - 新增批量队列完成后自动关机控制器（`studio/services/auto_shutdown.py`）与顶部实时倒计时取消横幅；集成 Windows 原生 WinRT Toast 桌面通知与三音符完成提示音（`video_done.wav`，并发出 `<audio silent="true"/>` 防止系统提示音重叠）。
+  - 新增 `0.1 MP (极速试片)` 视频草稿预设、作品画廊星标收藏与「★ 仅看收藏」筛选，以及舞台下方可折叠「生成参数」详情面板。
+- **Kohya H3 LoRA 识别、ComfyUI 分组 TE 警告、扁平目录支持与可搜索 LoRA 下拉（[PR #47](https://github.com/panxxpan/Tela-H3-Studio/pull/47)、[PR #48](https://github.com/panxxpan/Tela-H3-Studio/pull/48)、[PR #49](https://github.com/panxxpan/Tela-H3-Studio/pull/49)，感谢 [@MarsSovereign](https://github.com/MarsSovereign)）**：
+  - 兼容 Kohya 格式 H3 LoRA 自动识别，明确拦截并提示 ComfyUI 分组 `w4/w6`（`weight_s_rel`）文本编码器不支持情况，支持附加模型目录扁平存放 `.safetensors` 权重，升级 LoRA 下拉为可搜索选择器并修复小数输入（如 `0.`）被吞的问题。
+- **视频换人 `<Picture 2..7>` 拖拽多图、逐图用途标签与 AI 写词输入项管理（[Issue #53](https://github.com/panxxpan/Tela-H3-Studio/issues/53)，感谢 [@Jimmy9511](https://github.com/Jimmy9511)）**：
+  - 视频换人新增 `<Picture 2..7>` 拖拽多图批量上传、每张参考图独立用途标签（服装配饰/手持道具/背景环境/符号元素/角色补充/通用补充/自定义）与写词前输入项管理/场景补充说明。
+
+---
+
+## v0.5.0（2026-12-15）
+
+### 全量适配 `sfumato-ai/tela v0.5.21` 内核（`BEST_TELA_VERSION = "0.5.21"`）
+- **无损视频配音（`--dub`）与多帧音画无缝续写（`--extend`）**：
+  - 视频工作区新增无损 `-c:v copy` 视频配音（`--dub`）与多帧音画无缝续写（`--extend [:frames][:at=idx][:no-audio][:soft]`）子模式，并配套完整的 L1/L3 能力校验与互斥拦截。
+- **组合引导、精炼器主机内存驻留与可复现元数据**：
+  - 支持基础 H3 组合引导（`--guidance` 与 `--slg`）、精炼器主机内存驻留（`--refiner-residency host`，LoRA 推理约省 1.5 GiB 显存）及可复现成片元数据策略（`--metadata embed|sidecar|none`）。
+- **未剪枝 Comfy-Org 原版 H3 权重直连、诊断与安全路径中转**：
+  - 通过加载期 rank-8 AdaLN 投影直接兼容未剪枝 Comfy-Org 原版 H3 权重（`minimax_h3_{fl2va,ref2va}_{bf16,int8_convrot}`），接入 `tela doctor --json` CUDA kernel-image 自检（`kernel_image_ok`），并为 `--dub`/`--extend`/`--from` 补齐 Windows 非 ASCII 安全路径中转。
+
+### 全栈清晰分层架构重构（后端单向分层架构 & 前端零构建原生 ES Modules）
+- **后端严格单向分层拆解（`studio/core`、`studio/catalog`、`studio/schemas`、`studio/runtime`、`studio/compilers`、`studio/services`、`studio/routes`）**：
+  - 将 16,668 行的 `studio/app.py` 单体拆解为严格单向依赖的分层模块，并保留 199 行向后兼容的 `studio/app.py` 门面层。
+  - 引入可组合 Pydantic Mixin、`DEPRECATED_FIELD_ALIASES` 旧字段迁移器与 `TASK_REGISTRY` 统一任务注册表。
+- **前端零构建原生 ES Modules 拆解（`studio/static/index.html`、`studio/static/css/*`、`studio/static/js/*`）**：
+  - 将 14,065 行的 HTML 单体拆解为 3,450 行 HTML 外壳 + 3 个模块化 CSS 样式表 + 11 个零构建原生 ES 模块（`core`、`components`、`workspaces`、`modals`）。
+  - 引入 `StudioStore` 事务批处理、3 重防抖闭环 `BindingEngine`、按键分域 `AbortController` 预览取消、`<script type="importmap">` 映射以及 `/static/` `Cache-Control: no-cache`。
+- **自更新器原子级清理（`studio/updater.py`）**：
+  - 增强自更新器的原子级白名单清理能力，支持在升级与回滚过程中安全清理遗留孤儿文件与空目录。
+
+---
+
+## v0.4.15（2026-12-14）
+
+### 社区 PR #42 并发高速下载器、画廊翻页与清除预览、故事板原始参考图、潜空间 Refine、设置关闭自动保存与提示词放大弹窗
+- **4 路模型下载源路由与 HTTP 并发断点续传（[PR #42](https://github.com/panxxpan/Tela-H3-Studio/pull/42)，感谢 [@pokedo0](https://github.com/pokedo0)）**：
+  - 合并社区 PR #42：新增「自动智能 / HF-Mirror / HuggingFace 官方 / ModelScope 魔搭」四路下载路由（模型管家与全局设置双向同步，持久化至 `studio_config.json`），加入纯标准库 8 并发 Range 断点续传下载器（`studio/fast_hf_downloader.py`）及同源单线程平滑回退，并补充 Singularity 官方 HF 源。
+- **作品画廊翻页、舞台一键「清除预览」与品牌图标（[Issue #40](https://github.com/panxxpan/Tela-H3-Studio/issues/40)、[#38](https://github.com/panxxpan/Tela-H3-Studio/issues/38)，感谢 [@YN-WeiWei](https://github.com/YN-WeiWei)、[@34262315716](https://github.com/34262315716)）**：
+  - 移除 `GET /api/gallery` 的 24/40 条硬上限（支持最高 500 条及 `page`/`page_size` 分页查询），前端画廊按标签独立每页 12 项分页浏览；四大舞台新增「清除预览」（暂停播放器并恢复初始空白占位框，绝不删除磁盘原片）；新增矢量图标 `studio/static/favicon.svg` 与 `/favicon.ico`。
+- **兼容扫描 `unet` / `checkpoints`、补齐 Pillow 依赖与可见显存策略（[Issue #37](https://github.com/panxxpan/Tela-H3-Studio/issues/37)、[#35](https://github.com/panxxpan/Tela-H3-Studio/issues/35)、[#39](https://github.com/panxxpan/Tela-H3-Studio/issues/39)，感谢 [@34262315716](https://github.com/34262315716)、[@MarsSovereign](https://github.com/MarsSovereign)）**：
+  - `scan_models_directory()` 同时递归扫描 ComfyUI `models/unet/` 与 `models/checkpoints/` 并按 `resolve()` 路径去重，对非 `diffusion_models/` 目录底模在 `resolve_model_cli_spec()` 自动输出绝对路径。
+  - 在 `requirements.txt` 与 `studio/bootstrap.ps1` 增加 `pillow>=10.0.0` / `PIL` 自检并优化缺失依赖提示日志；新增 `_enrich_vram_plan_policy()` 在新手/专业显存状态条内直接显示生效的 `--vram-budget`、`--qkv-chunk`、`--preload-codecs`、`--gpu-limit` 与自动按阶段流式卸载策略。
+- **故事板原始参考图、潜空间 Refine 二段步数估算与内置流派保留画布（[Issue #44](https://github.com/panxxpan/Tela-H3-Studio/issues/44)、[#41](https://github.com/panxxpan/Tela-H3-Studio/issues/41)、[#43](https://github.com/panxxpan/Tela-H3-Studio/issues/43)，感谢 [@MarsSovereign](https://github.com/MarsSovereign)、[@wanshengvip-svg](https://github.com/wanshengvip-svg)、[@pokedo0](https://github.com/pokedo0)）**：
+  - 故事板（`--shots`）开放全局（`shotsRefs` → `--ref`）与单镜（`sh.ref[]`）原始参考图上传及删除卡片，自动切选 `ref2va` 底座并兼容 `v0.5.13+` 与首尾帧混用。
+  - 解除 `v0.5.20+` 下 `--shots` 与 `--latent-upscaler` 联动限制；新增 `split` 与分窗滑窗（`--window-frames`）L3 互斥拦截与一键切换 `refine` 修复；短片非滑窗启用 `split` 时跳过 `single_pass_lock_wf`；`refine` 模式界面实时显示预计二段高分步数（`max(min(steps, 4), ceil(steps * denoise))`）。
+  - 点击专业模式内置流派卡默认 `preserveCanvas: true` 保留画布比例/像素/时长，自定义保存配方仍按配方完整还原。
+- **全局设置关闭自动保存、工作区参数持久化与提示词放大弹窗**：
+  - 「全局设置」打开时录制配置快照，点 `×` / 遮罩 / `Esc` 关闭如有修改自动调用 `saveSettings()` 保存并生效（提供「放弃更改」按钮跳过保存）。
+  - 自动持久化画幅、时长、二采、超分、流派与专业采样等常用工作区参数至浏览器 `localStorage`（绝不保存临时上传素材路径），支持设置内「恢复默认参数」。
+  - 所有正向/负向提示词框及动态故事板逐镜卡片新增 `⤢ 放大` 弹窗编辑器（`#promptExpandModal`），支持实时字数/`||` 段数统计、`@` 引用联想、`Ctrl+Enter` 完成。
+
+---
+
 ## v0.4.14（2026-12-13）
 
 ### 精确修复「5 秒参考视频生成变 4 秒」截短问题与全链路真随机种子

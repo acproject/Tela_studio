@@ -196,7 +196,17 @@ class TelaHudAndGalleryTests(unittest.TestCase):
                 os.utime(im, (2000 + i, 2000 + i))
 
             with patch.object(studio_app, "OUTPUT_DIR", out):
-                items = studio_app.api_gallery()["items"]
+                # Default gallery returns up to 500 per folder (all 30 images + 2 swaps + 2 videos)
+                default_items = studio_app.api_gallery()["items"]
+                by_kind_default = {"swap": [], "video": [], "image": []}
+                for it in default_items:
+                    by_kind_default[it["kind"]].append(it["name"])
+                self.assertEqual(len(by_kind_default["swap"]), 2)
+                self.assertEqual(len(by_kind_default["video"]), 2)
+                self.assertEqual(len(by_kind_default["image"]), 30)
+
+                # Explicit per-folder limit=24 preserves older swaps/videos while trimming images to newest 24
+                items = studio_app.api_gallery(limit=24)["items"]
                 by_kind = {"swap": [], "video": [], "image": []}
                 for it in items:
                     by_kind[it["kind"]].append(it["name"])

@@ -1,8 +1,8 @@
-# Tela Studio v0.4.14
+# Tela Studio v0.5.1
 
 [![多语言支持 / Language Support: English · 简体中文 · 繁體中文](https://img.shields.io/badge/Language-EN%20%7C%20%E7%AE%80%E4%BD%93%20%7C%20%E7%B9%81%E9%AB%94-blue)](#多语言支持--language-support)
-[![Release: v0.4.14](https://img.shields.io/badge/Release-v0.4.14-2563EB)](https://github.com/panxxpan/Tela-H3-Studio/releases)
-[![最佳兼容引擎: tela v0.5.20 / main](https://img.shields.io/badge/Best%20Engine-tela%20v0.5.20%20%2F%20main-10B981)](https://github.com/sfumato-ai/tela/releases)
+[![Release: v0.5.1](https://img.shields.io/badge/Release-v0.5.1-2563EB)](https://github.com/panxxpan/Tela-H3-Studio/releases)
+[![最佳兼容引擎: tela v0.5.21 / main](https://img.shields.io/badge/Best%20Engine-tela%20v0.5.21%20%2F%20main-10B981)](https://github.com/sfumato-ai/tela/releases)
 
 [English](./README.md) | **简体中文** | [完整更新日志](./CHANGELOG.zh-CN.md)
 
@@ -23,7 +23,47 @@ Tela Studio 的**新手模式**和**专业模式**均支持简体中文、繁體
 - 语言切换仅影响界面显示，模型标识、用户提示词、CLI 参数和推理载荷保持完全一致。
 - 了解本地化架构、上游更新后的翻译审计流程及添加新语言的方法，请参阅[本地化文档](./docs/I18N.md)。
 
-## 最新更新（v0.4.14）
+## 最新更新（v0.5.1）
+
+- **启动可靠性与浏览器兼容性加固**：
+  - 覆盖 Windows 注册表 `.js` `text/plain` 异常 MIME 映射，补充 `studio/app.py` 直接启动 `sys.path` 保护、旧版 Chromium `Object.hasOwn`/`at`/`replaceAll` Polyfill、静态资源 `?v=0.5.1` 防缓存、弹性弹窗打开容错及 8 秒启动诊断看门狗。
+- **轻量缩略图缓存与舞台解码显存释放（[PR #50](https://github.com/panxxpan/Tela-H3-Studio/pull/50)，感谢 [@pokedo0](https://github.com/pokedo0)）**：
+  - 新增 `/api/thumb` JPEG 缩略图缓存（画廊 `<img loading="lazy">` 零视频解码占用），并支持保护画中画的舞台 `<video>` 解码显存释放与 DOM 复用。
+- **自动关机、统一通知、0.1 MP 试片、画廊收藏与舞台参数面板（[PR #52](https://github.com/panxxpan/Tela-H3-Studio/pull/52)、[PR #51](https://github.com/panxxpan/Tela-H3-Studio/pull/51)，感谢 [@pokedo0](https://github.com/pokedo0)、[@chenyufei434-glitch](https://github.com/chenyufei434-glitch)）**：
+  - 新增队列完成后自动关机及顶部实时倒计时取消横幅、Windows 原生 WinRT Toast 通知 + 三音符提示音（`video_done.wav` + `<audio silent="true"/>` 防重叠）、`0.1 MP` 极速试片预设、画廊星标收藏（「★ 仅看收藏」）及可折叠舞台「生成参数」面板。
+- **Kohya LoRA 识别、扁平附加目录与可搜索 LoRA 下拉（[PR #47](https://github.com/panxxpan/Tela-H3-Studio/pull/47)、[PR #48](https://github.com/panxxpan/Tela-H3-Studio/pull/48)、[PR #49](https://github.com/panxxpan/Tela-H3-Studio/pull/49)，感谢 [@MarsSovereign](https://github.com/MarsSovereign)）**：
+  - 支持 Kohya 格式 H3 LoRA 识别、ComfyUI 分组 `w4/w6`（`weight_s_rel`）TE 提示、附加目录扁平 `.safetensors` 发现、可搜索 LoRA 下拉菜单以及小数输入修复。
+- **视频换人 `<Picture 2..7>` 拖拽多图与写词输入管理（[Issue #53](https://github.com/panxxpan/Tela-H3-Studio/issues/53)，感谢 [@Jimmy9511](https://github.com/Jimmy9511)）**：
+  - 新增视频换人 `<Picture 2..7>` 拖拽多图上传、逐图用途标签与 AI 写词输入项管理面板。
+
+### v0.5.0 更新要点
+
+- **全量适配 `sfumato-ai/tela v0.5.21` 内核（`BEST_TELA_VERSION = "0.5.21"`）**：
+  - 视频工作区新增无损 `-c:v copy` 视频配音（`--dub`）与多帧音画无缝续写（`--extend [:frames][:at=idx][:no-audio][:soft]`）子模式；
+  - 支持基础 H3 组合引导（`--guidance` 与 `--slg`）、精炼器主机内存驻留（`--refiner-residency host`，LoRA 推理约省 1.5 GiB 显存）及可复现成片元数据策略（`--metadata embed|sidecar|none`）；
+  - 通过加载期 rank-8 AdaLN 投影直接兼容未剪枝 Comfy-Org 原版 H3 权重（`minimax_h3_{fl2va,ref2va}_{bf16,int8_convrot}`），接入 `tela doctor --json` CUDA kernel-image 自检（`kernel_image_ok`），并为 `--dub`/`--extend`/`--from` 补齐 Windows 非 ASCII 安全路径中转。
+- **全栈清晰分层架构重构（v0.5.0 Full-Stack Clean Architecture Refactoring）**：
+  - **后端严格单向分层拆解**：将原 16,668 行单文件后端拆解为严格单向依赖的分层架构（`studio/core`、`studio/catalog`、`studio/schemas`、`studio/runtime`、`studio/compilers`、`studio/services`、`studio/routes`），保留 199 行向后兼容的 `studio/app.py` 门面层，并引入可组合 Pydantic Mixin、`DEPRECATED_FIELD_ALIASES` 旧字段迁移器与 `TASK_REGISTRY` 任务注册表。
+  - **前端零构建原生 ES Modules 模块化**：将原 14,065 行单文件 HTML 拆解为 3,450 行 HTML 外壳 + 3 个模块化 CSS 样式表 + 11 个零构建原生 ES 模块（`core`、`components`、`workspaces`、`modals`），引入 `StudioStore` 事务批处理、3 重防抖闭环 `BindingEngine`、按键分域 `AbortController` 预览取消、`<script type="importmap">` 映射以及 `/static/` `Cache-Control: no-cache` 响应头。
+  - **自更新器原子级孤儿清理**：增强自更新器的原子级白名单清理能力，在版本升级与回滚流程中安全清理遗留孤儿文件与空目录。
+
+### v0.4.15 更新要点
+
+- **4 路模型下载源智能路由与并发分片加速（[PR #42](https://github.com/panxxpan/Tela-H3-Studio/pull/42)，感谢 [@pokedo0](https://github.com/pokedo0)）**：
+  - 新增下载源选择（自动智能 / HF-Mirror / HuggingFace 官方 / ModelScope 魔搭），模型管家与全局设置实时联动持久化，内置 HTTP Range 8 并发断点续传下载器（`studio/fast_hf_downloader.py`）与同源单线程平滑回退，并补充 Singularity 官方 HuggingFace 源。
+- **作品画廊翻页、舞台一键「清除预览」与品牌图标（[Issue #40](https://github.com/panxxpan/Tela-H3-Studio/issues/40)、[#38](https://github.com/panxxpan/Tela-H3-Studio/issues/38)，感谢 [@YN-WeiWei](https://github.com/YN-WeiWei)、[@34262315716](https://github.com/34262315716)）**：
+  - 移除 `/api/gallery` 的 24 条硬截断上限并支持分页查询，前端画廊每页 12 项自由翻页；四大舞台新增「清除预览」（仅重置预览区，不删磁盘原片）；补充 SVG 网站图标及 `/favicon.ico`。
+- **扩展扫描 `models/unet` 与 `checkpoints`、补齐 Pillow 依赖与可见显存策略（[Issue #37](https://github.com/panxxpan/Tela-H3-Studio/issues/37)、[#35](https://github.com/panxxpan/Tela-H3-Studio/issues/35)、[#39](https://github.com/panxxpan/Tela-H3-Studio/issues/39)，感谢 [@34262315716](https://github.com/34262315716)、[@MarsSovereign](https://github.com/MarsSovereign)）**：
+  - 自动扫描 `models/unet/` 与 `models/checkpoints/` 兼容 H3 底模（去重解析），并对非 `diffusion_models` 目录模型自动传绝对路径；补齐 `requirements.txt` 与 `studio/bootstrap.ps1` 的 `pillow>=10.0.0` 依赖以支撑图像色调迁移。
+  - 在新手/专业显存状态条内直接显示生效的 `--vram-budget`、`--qkv-chunk`、`--preload-codecs`、`--gpu-limit` 与自动按阶段流式卸载策略，不再隐藏于折叠日志。
+- **故事板支持原始参考图、潜空间二采 Refine 提示与内置流派保留画布（[Issue #44](https://github.com/panxxpan/Tela-H3-Studio/issues/44)、[#41](https://github.com/panxxpan/Tela-H3-Studio/issues/41)、[#43](https://github.com/panxxpan/Tela-H3-Studio/issues/43)，感谢 [@MarsSovereign](https://github.com/MarsSovereign)、[@wanshengvip-svg](https://github.com/wanshengvip-svg)、[@pokedo0](https://github.com/pokedo0)）**：
+  - 故事板支持上传全局及单镜原始参考图（`--ref` / `sh.ref`），支持在 `v0.5.13+` 上与首尾帧及承接上一镜混用；解除 `v0.5.20+` 故事板与 `--latent-upscaler` 限制，增加 `split` 与滑窗 L3 互斥提示及 `refine` 二段实时步数估算。
+  - 点击专业模式内置流派卡默认保留用户已选画幅/像素/时长，自定义保存配方仍完整恢复画布。
+- **设置弹窗关闭自动保存、工作区参数持久化与提示词放大弹窗**：
+  - 修改「全局设置」后点 `×` / 遮罩 / `Esc` 自动保存并生效（提供显式「放弃更改」按钮）；自动记忆画幅/时长/二采/超分/流派等常用参数并在下次打开恢复（支持一键「恢复默认参数」，绝不误存临时素材路径）。
+  - 所有正向/负向与故事板逐镜提示词框新增 `⤢ 放大` 独立编辑弹窗，支持实时字数/`||` 段数统计、`Ctrl+Enter` 确认与 `@` 引用联想。
+
+### v0.4.14 更新要点
 
 - **彻底修复「参考视频 5 秒，生成变 4 秒」截短问题**：
   - 将换人新手/专业模式及后端/MCP 默认「试片起始秒」由 `4.0` 改为 **`0`**（上传 ≤ 5.5s 参考视频自动归零，更长视频自动前移防剩余不足 5s）；`preview_5s` 改用精确 `-frames:v 124 -t 5.18`（5.17s），避免 `-t 5.1`（122–123 帧）被 `17k + 5` 网格向下取整到 `107 帧 (4.46s)`。
@@ -128,11 +168,11 @@ Tela Studio 的**新手模式**和**专业模式**均支持简体中文、繁體
 - **磁盘空间**：预留 40GB 以上空间放模型（4-bit Qwen3-VL 与 Viggle INT4 体积均减半，且支持只读复用 ComfyUI 目录已有模型）。
 - **系统内存**：物理内存不超过 32GB 的电脑，建议把 Windows 虚拟内存设为 45GB–65GB（放在固态硬盘上），界面会自动读取本机真实可用提交内存给出防爆提醒。
 - **Python**：Python 3.9 以上。没装也没关系，首次启动会自动下载免安装版 Python 3.12。
-- **Tela 引擎**：到 [tela Releases](https://github.com/sfumato-ai/tela/releases) 下载 `tela-windows-x86_64-cu134.zip`（CUDA 13+ 驱动）或 `tela-windows-x86_64-cu128.zip` 并解压（若使用原生 **RelayVSR / SeedVR2** 超分，需使用最新 `tela main` 构建版）。最佳兼容 **tela v0.5.20 / main**（通过严格 L0 版本门禁向后兼容 `v0.5.1+`）。
+- **Tela 引擎**：到 [tela Releases](https://github.com/sfumato-ai/tela/releases) 下载 `tela-windows-x86_64-cu134.zip`（CUDA 13+ 驱动）或 `tela-windows-x86_64-cu128.zip` 并解压（若使用原生 **RelayVSR / SeedVR2** 超分，需使用最新 `tela main` 构建版）。最佳兼容 **tela v0.5.21 / main**（通过严格 L0 版本门禁向后兼容 `v0.5.1+`）。
 
 ## 安装
 
-1. 前往 [Releases](https://github.com/panxxpan/Tela-H3-Studio/releases) 下载 `Tela-H3-Studio-v0.4.14.zip`（或点 Code → Download ZIP）并解压。
+1. 前往 [Releases](https://github.com/panxxpan/Tela-H3-Studio/releases) 下载 `Tela-H3-Studio-v0.5.1.zip`（或点 Code → Download ZIP）并解压。
 2. 把 `studio/` 文件夹、`run_tela.py` 和 `启动Tela创作中台.bat` 放进 `tela` 解压目录，与 `bin` 同级：
 
    ```text

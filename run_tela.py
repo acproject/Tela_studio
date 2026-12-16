@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-import runpy
 import socket
 import subprocess
 import sys
@@ -59,7 +58,9 @@ def _pick_free_port(preferred: int = 17860) -> int:
 
 def _run_worker() -> None:
     _ensure_root_path()
-    runpy.run_module("studio.app", run_name="__main__", alter_sys=True)
+    from studio.app import main as _studio_main
+
+    _studio_main()
 
 
 def _apply_staged_update() -> int:

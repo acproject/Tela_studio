@@ -38,6 +38,11 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from studio import app as studio_app
+from tests._source_helpers import (
+    read_backend_py_corpus,
+    read_frontend_corpus,
+    read_frontend_executable_script,
+)
 from studio import model_registry, task_queue, updater
 from studio import mcp_server
 
@@ -205,9 +210,7 @@ def _run_frontend_harness(driver_js: str) -> None:
     node = shutil.which("node")
     if not node:
         raise unittest.SkipTest("node runtime not available for frontend harness")
-    html = (ROOT / "studio" / "static" / "index.html").read_text(encoding="utf-8")
-    blocks = re.findall(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", html, re.S)
-    main_script = max(blocks, key=len)
+    main_script = read_frontend_executable_script(ROOT)
     # Async-capable wrapper: driver failures (sync or rejected promise) exit non-zero.
     code = (
         HARNESS_PRELUDE + "\n" + main_script
@@ -326,7 +329,7 @@ class FrontendHarnessTests(unittest.TestCase):
 ''')
 
     def test_p06e_history_upscale_handoff_and_p29_polish(self):
-        html = (ROOT / "studio" / "static" / "index.html").read_text(encoding="utf-8")
+        html = read_frontend_corpus(ROOT)
         # P0-6.5: history pane resolves output_path with legacy result.path fallback
         self.assertIn("it.output_path || it.result?.path", html)
         # P2-9: pauseAllStageVideos covers the upscale stage video
@@ -906,7 +909,7 @@ class P14StoryboardTests(unittest.TestCase):
 # ---------------------------------------------------------------------------
 class P17CapabilityProbeTests(unittest.TestCase):
     def test_all_fallback_capability_calls_probe_cli(self):
-        src = (ROOT / "studio" / "app.py").read_text(encoding="utf-8")
+        src = read_backend_py_corpus(ROOT)
         fallbacks = re.findall(r"else compute_tela_capabilities\(tela_ver[^)]*\)", src)
         self.assertGreaterEqual(len(fallbacks), 5)
         for frag in fallbacks:

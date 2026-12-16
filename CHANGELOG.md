@@ -6,6 +6,72 @@ All notable changes to **Tela Studio** are documented in this file.
 
 ---
 
+## v0.5.1 (2026-12-15)
+
+### Boot Reliability, ES-Module MIME Hardening & Cache-Busting
+- **Windows Registry `.js` MIME Override & Boot Hardening (`studio/app.py`, `studio/static/index.html`, `studio/static/js/*`)**:
+  - Overrode Windows Registry `.js` `text/plain` MIME mappings so FastAPI `StaticFiles` always serves native ES modules as `application/javascript`.
+  - Added a direct `studio/app.py` `sys.path` guard, older-Chromium polyfills (`Object.hasOwn`, `Array.prototype.at`, `String.prototype.replaceAll`), `?v=0.5.1` cache-busted static asset URLs, resilient modal opening (`openModal` error boundary), and an 8-second boot diagnostic watchdog.
+
+### Stage Memory Optimization, Thumbnails, Auto-Shutdown & Workflow Polish
+- **Lightweight JPEG Thumbnail Cache & Stage Video VRAM Release ([PR #50](https://github.com/panxxpan/Tela-H3-Studio/pull/50), thanks [@pokedo0](https://github.com/pokedo0))**:
+  - Added `/api/thumb` on-demand JPEG thumbnail caching for gallery cards (`<img loading="lazy">` with zero `<video>` tiles) plus PiP-safe stage `<video>` decoder VRAM release and DOM node reuse.
+- **Auto-Shutdown, Unified Notifications, `0.1 MP` Draft, Gallery Starring & Stage Params Panel ([PR #52](https://github.com/panxxpan/Tela-H3-Studio/pull/52), [PR #51](https://github.com/panxxpan/Tela-H3-Studio/pull/51), thanks [@pokedo0](https://github.com/pokedo0), [@chenyufei434-glitch](https://github.com/chenyufei434-glitch))**:
+  - Added post-queue auto-shutdown (`studio/services/auto_shutdown.py`) with a live countdown banner and one-click cancel, plus unified Windows WinRT Toast notifications and a 3-note completion chime (`video_done.wav`, using `<audio silent="true"/>` to avoid system sound clashes).
+  - Added a `0.1 MP` fast video draft preset, gallery item starring with a `★ Starred Only` (`★ 仅看收藏`) filter, and a collapsible stage parameter details panel.
+- **Kohya LoRA Recognition, Extra Model Dirs & Searchable LoRA Dropdowns ([PR #47](https://github.com/panxxpan/Tela-H3-Studio/pull/47), [PR #48](https://github.com/panxxpan/Tela-H3-Studio/pull/48), [PR #49](https://github.com/panxxpan/Tela-H3-Studio/pull/49), thanks [@MarsSovereign](https://github.com/MarsSovereign))**:
+  - Added Kohya-format H3 LoRA recognition, explicit ComfyUI grouped `w4/w6` (`weight_s_rel`) text-encoder warning, flat `.safetensors` extra model directory support, searchable LoRA dropdown selectors, and decimal typing preservation (`0.`) in numeric inputs.
+- **Video Swap Multi-Image Upload, Role Tags & AI Input Manager ([Issue #53](https://github.com/panxxpan/Tela-H3-Studio/issues/53), thanks [@Jimmy9511](https://github.com/Jimmy9511))**:
+  - Added `<Picture 2..7>` drag-and-drop multi-image upload in Video Swap, per-image asset role tags (`outfit`, `prop`, `bg`, `symbol`, `face`, `other`, `custom`), and a pre-AI-write input manager with scene/shot notes.
+
+---
+
+## v0.5.0 (2026-12-15)
+
+### Full `sfumato-ai/tela v0.5.21` Kernel Adaptation (`BEST_TELA_VERSION = "0.5.21"`)
+- **Lossless Video-to-Audio Dubbing (`--dub`) & Seamless Video+Audio Extension (`--extend`)**:
+  - Added lossless `-c:v copy` Video-to-Audio dubbing (`--dub`) and seamless multi-frame video+audio continuation (`--extend [:frames][:at=idx][:no-audio][:soft]`) submodes in the Video workspace with dedicated L1/L3 capability & mutex guards.
+- **Composable Guidance, Host Refiner Residency & Reproducible Metadata**:
+  - Added composable base-H3 guidance (`--guidance` & `--slg`), host text-refiner residency (`--refiner-residency host`, saving ~1.5 GiB VRAM on LoRA renders), and reproducible render metadata (`--metadata embed|sidecar|none`).
+- **Unpruned Comfy-Org H3 Checkpoints, Diagnostics & Safe-Path Staging**:
+  - Enabled direct loading of unpruned Comfy-Org H3 checkpoints (`minimax_h3_{fl2va,ref2va}_{bf16,int8_convrot}`) via load-time rank-8 AdaLN projection, added `tela doctor --json` CUDA kernel-image diagnostics (`kernel_image_ok`), and extended Windows non-ASCII safe-path staging to `--dub`, `--extend`, and `--from`.
+
+### Full-Stack Clean Architecture Refactoring (Backend Layered Architecture & Frontend Native ES Modules)
+- **Backend Layered Decomposition (`studio/core`, `studio/catalog`, `studio/schemas`, `studio/runtime`, `studio/compilers`, `studio/services`, `studio/routes`)**:
+  - Decomposed the 16,668-line `studio/app.py` monolith into a strictly unidirectional layered architecture while keeping a 199-line backward-compatible `studio/app.py` facade.
+  - Introduced composable Pydantic request mixins, a `DEPRECATED_FIELD_ALIASES` schema migrator, and `TASK_REGISTRY` for unified task dispatch.
+- **Frontend Native ES Modules (`studio/static/index.html`, `studio/static/css/*`, `studio/static/js/*`)**:
+  - Decomposed the 14,065-line HTML monolith into a 3,450-line HTML shell + 3 modular CSS stylesheets + 11 zero-build Native ES Modules (`core`, `components`, `workspaces`, `modals`).
+  - Added `StudioStore` transaction batching, a 3-guard `BindingEngine`, keyed `AbortController` preview cancellation, `<script type="importmap">`, and `/static/` `Cache-Control: no-cache`.
+- **Self-Updater Atomic Cleanup (`studio/updater.py`)**:
+  - Enhanced the self-updater with atomic whitelisted orphan-file and empty-directory pruning across upgrades and rollbacks.
+
+---
+
+## v0.4.15 (2026-12-14)
+
+### Community PR #42 & Multi-Route Fast Downloader, Gallery Pagination, Storyboard Raw Refs, SelfLift Refine, Auto-Save Settings & Prompt Editor
+- **Community PR #42 & Concurrent Model Downloader ([PR #42](https://github.com/panxxpan/Tela-H3-Studio/pull/42), thanks [@pokedo0](https://github.com/pokedo0))**:
+  - Merged multi-route download source selector (`auto` / `hf_mirror` / `huggingface` / `modelscope`) with persistent config (`model_download_source`), stdlib 8-connection HTTP Range downloader (`studio/fast_hf_downloader.py`) with resume bitmap & same-source SDK fallback, and official HF source for Singularity.
+- **Gallery Pagination, Stage Clear Preview & Brand Favicon ([Issue #40](https://github.com/panxxpan/Tela-H3-Studio/issues/40), [#38](https://github.com/panxxpan/Tela-H3-Studio/issues/38), thanks [@YN-WeiWei](https://github.com/YN-WeiWei), [@34262315716](https://github.com/34262315716))**:
+  - Removed the 24/40 cap in `GET /api/gallery` (now supporting up to 500 items and optional `page` / `page_size` pagination) and added client-side pagination controls (`12` per page per tab).
+  - Added **Clear Preview** across all 4 stages (`swap`, `video`, `image`, `upscale`) to clear media playback and restore empty placeholders without touching files on disk.
+  - Added vector favicon (`studio/static/favicon.svg`, `/favicon.ico`) and registered it in updater/release manifests.
+- **ComfyUI `unet` / `checkpoints` DiT Scan, Pillow Dependency & Visible VRAM Strategy ([Issue #37](https://github.com/panxxpan/Tela-H3-Studio/issues/37), [#35](https://github.com/panxxpan/Tela-H3-Studio/issues/35), [#39](https://github.com/panxxpan/Tela-H3-Studio/issues/39), thanks [@34262315716](https://github.com/34262315716), [@MarsSovereign](https://github.com/MarsSovereign))**:
+  - Scanned `models/unet/` and `models/checkpoints/` alongside `diffusion_models/` with resolved-path deduplication; updated `resolve_model_cli_spec()` to emit absolute paths for non-`diffusion_models/` entries.
+  - Added `pillow>=10.0.0` to `requirements.txt` and `studio/bootstrap.ps1`, plus clearer missing-Pillow logging in `_color_match_image()`.
+  - Added `_enrich_vram_plan_policy()` to surface exact emitted runtime flags (`--vram-budget`, `--qkv-chunk`, `--preload-codecs`, `--gpu-limit`, auto per-stage offload) directly inside the VRAM status bar in Beginner and Pro modes.
+- **Storyboard Raw References, SelfLift `refine` & Built-in Recipe Canvas Preservation ([Issue #44](https://github.com/panxxpan/Tela-H3-Studio/issues/44), [#41](https://github.com/panxxpan/Tela-H3-Studio/issues/41), [#43](https://github.com/panxxpan/Tela-H3-Studio/issues/43), thanks [@MarsSovereign](https://github.com/MarsSovereign), [@wanshengvip-svg](https://github.com/wanshengvip-svg), [@pokedo0](https://github.com/pokedo0))**:
+  - Exposed global (`shotsRefs` → `--ref`) and per-shot (`sh.ref[]`) raw reference image uploads in Storyboard (`--shots`) with `ref2va` role routing and full UI removal/preview chips.
+  - Unlocked `--shots` + `--latent-upscaler` on `tela v0.5.20+`, added L3 `latent_upscaler_split_window_mutex` guard (with one-click switch to `refine`), omitted `single_pass_lock_wf` when `split` is requested, and computed live Pass-2 Refine step estimates (`max(min(steps, 4), ceil(steps * denoise))`).
+  - Built-in Pro recipes (`r.builtin`) now default to `preserveCanvas: true` while custom saved recipes restore saved canvas geometry.
+- **Auto-Save Settings on Close, Workspace Persistence & Prompt Expand Editor**:
+  - `#settingsModal` now snapshots values on open and auto-saves dirty changes on `×` / backdrop / `Esc` close (with an explicit **Discard** button).
+  - Persists reusable workspace tuning parameters in `localStorage` (`tela.ui.workspace_prefs.v1`) across reloads without storing ephemeral uploaded file paths, paired with a **Reset Workspace Defaults** button.
+  - Added `#promptExpandModal` (`⤢ Expand`) for all prompt inputs (including dynamic Storyboard shot textareas) with real-time 2-way sync, `@` autocomplete, character/`||` beat counters, and `Ctrl+Enter` shortcut.
+
+---
+
 ## v0.4.14 (2026-12-13)
 
 ### Exact 5s Reference Video Duration Preservation & True OS CSPRNG Random Seeds

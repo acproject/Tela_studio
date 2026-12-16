@@ -1,4 +1,4 @@
-﻿# Tela Studio v0.4.14 全环境自适应启动引导引擎 (UTF-8 with BOM)
+﻿# Tela Studio v0.5.1 全环境自适应启动引导引擎 (UTF-8 with BOM)
 $ErrorActionPreference = "Continue"
 [Console]::InputEncoding = [System.Text.Encoding]::UTF8
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -189,7 +189,7 @@ if ([string]::IsNullOrWhiteSpace($PyExe)) {
 Write-Host (Get-StudioMessage "bootstrap.python_ready" @($PyExe)) -ForegroundColor Green
 
 # 检查 pip 是否存在（兼容极少数未装 pip 的精简 Python）
-& $PyExe -c "import fastapi, uvicorn, multipart, requests" 2>$null
+& $PyExe -c "import fastapi, uvicorn, multipart, requests, PIL" 2>$null
 if ($LASTEXITCODE -ne 0) {
     & $PyExe -m pip --version >$null 2>$null
     if ($LASTEXITCODE -ne 0) {
@@ -208,10 +208,10 @@ if ($LASTEXITCODE -ne 0) {
     }
 
     Write-Host (Get-StudioMessage "bootstrap.dependencies") -ForegroundColor Cyan
-    & $PyExe -m pip install -U fastapi uvicorn python-multipart requests -i https://pypi.tuna.tsinghua.edu.cn/simple --no-warn-script-location
+    & $PyExe -m pip install -U fastapi uvicorn python-multipart requests "pillow>=10.0.0" -i https://pypi.tuna.tsinghua.edu.cn/simple --no-warn-script-location
     if ($LASTEXITCODE -ne 0) {
         Write-Host (Get-StudioMessage "bootstrap.pypi") -ForegroundColor Yellow
-        & $PyExe -m pip install -U fastapi uvicorn python-multipart requests --no-warn-script-location
+        & $PyExe -m pip install -U fastapi uvicorn python-multipart requests "pillow>=10.0.0" --no-warn-script-location
         if ($LASTEXITCODE -ne 0) {
             Write-Host (Get-StudioMessage "bootstrap.dependencies_failed") -ForegroundColor Red
             exit 1

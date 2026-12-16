@@ -591,7 +591,10 @@ class Phase2FeatureTests(unittest.TestCase):
             self.assertEqual(len(res["segments"]), 2)
 
     def test_b2_color_match_image_and_mcp(self):
-        from PIL import Image, ImageStat
+        try:
+            from PIL import Image, ImageStat
+        except ImportError:
+            self.skipTest("Pillow not installed in embedded Python runtime")
 
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)

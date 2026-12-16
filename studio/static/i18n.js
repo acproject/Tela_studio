@@ -27,7 +27,7 @@
   }
   try {
     const saved = localStorage.getItem(storageKey);
-    if (Object.hasOwn(languages, saved)) language = saved;
+    if (Object.prototype.hasOwnProperty.call(languages, saved)) language = saved;
   } catch { /* Storage may be disabled; switching still works for this session. */ }
 
   function text(source) {
@@ -35,7 +35,7 @@
     if (language === 'zh-CN') return restore(source);
     const dictionary = dictionaries[language] || {};
     const trimmed = source.trim();
-    if (Object.hasOwn(dictionary, trimmed)) return restore(source.replace(trimmed, dictionary[trimmed]));
+    if (Object.prototype.hasOwnProperty.call(dictionary, trimmed)) return restore(source.replace(trimmed, dictionary[trimmed]));
     // File paths and filenames are data, even when they contain Chinese UI words.
     const saved = [];
     source = source.replace(/(?:[A-Za-z]:[\\/]|https?:\/\/)[^\s<>"'）)，。：；！？、】》]+|[^\s<>"'\\/]+\.(?:safetensors|gguf|json|png|jpg|jpeg|webp|mp4|mov|mkv|wav|mp3|flac|m4a|ogg)\b/gi,
@@ -50,7 +50,7 @@
     if (pattern) source = source.replace(pattern, message => dictionary[message]);
     // Technical terms, numbers and model identifiers stay intact between translated clauses.
     return restore(source.replace(han, phrase => {
-      if (Object.hasOwn(dictionary, phrase)) return ` ${dictionary[phrase]} `;
+      if (Object.prototype.hasOwnProperty.call(dictionary, phrase)) return ` ${dictionary[phrase]} `;
       missing.add(phrase);
       return phrase;
     }).replace(/，/g, ', ').replace(/。/g, '. ').replace(/：/g, ': ')
@@ -107,7 +107,7 @@
   }
 
   function setLanguage(next) {
-    if (!Object.hasOwn(languages, next)) return;
+    if (!Object.prototype.hasOwnProperty.call(languages, next)) return;
     language = next;
     try { localStorage.setItem(storageKey, language); } catch { /* Session-only fallback. */ }
     refresh();

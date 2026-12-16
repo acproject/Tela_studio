@@ -15,6 +15,7 @@ studio_config.json
 studio_recipes.json
 studio_prompts.json
 studio_task_history.json
+studio_gallery_stars.json
 outputs/
 .gpu-instances/
 models/

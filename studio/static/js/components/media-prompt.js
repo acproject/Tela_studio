@@ -1,0 +1,1136 @@
+/* ============================================================================
+ * Tela Studio Media & Prompt Components: Prompt Bank/History, File Upload &
+ * Drag-Drop, Reference Reorder, Lightbox, @ Autocomplete, & RefMod Manager
+ * ========================================================================== */
+
+import {
+  state,
+  lastDraftSent,
+  refPopState,
+  TELA_REF_DRAG_MIME,
+} from '../core/store-schema.js';
+import {
+  esc,
+  numOr,
+  toast,
+  registerActions,
+  invokeAction,
+  buildThumbUrl,
+} from '../core/binding-actions.js';
+import { callApiJson, callStartTaskWatch } from '../core/api-stream.js';
+import { openModal, closeModal } from '../modals/system-modals.js';
+import {
+  refreshCompatibilitySelects,
+  renderControlUi,
+  updateStepSummaries,
+} from './shared-panels.js';
+
+function _mpGetI18n() {
+  return typeof I18n !== 'undefined' ? I18n : globalThis.I18n;
+}
+
+function _mpParseRefmodFallback(raw) {
+  const s = String(raw || '').trim();
+  const idx = s.lastIndexOf(':');
+  if (idx > 0 && idx > s.lastIndexOf('/') && idx > s.lastIndexOf('\\')) {
+    const val = Number(s.slice(idx + 1));
+    if (!Number.isNaN(val)) return { name: s.slice(0, idx), strength: Math.max(0, Math.min(1, val)) };
+  }
+  return { name: s, strength: 1.0 };
+}
+
+function _mpParseRefmod(raw) {
+  return invokeAction('_parseShotRefmodItem', raw) || _mpParseRefmodFallback(raw);
+}
+
+/* ================= PROMPT REUSE (TEMP SESSION + SAVED LIBRARY) ================= */
+
+export async function loadPromptBank() {
+  try {
+    const data = await callApiJson('/api/prompts');
+    promptBank = { temp: data.temp || [], saved: data.saved || [] };
+    renderPromptHistories();
+  } catch {}
+}
+
+export function getPromptTextByKind(kind) {
+  if (kind === 'video') return (state.video.prompt || '').trim();
+  if (kind === 'swap') return (state.swap.customPrompt || '').trim();
+  return (state.image.prompt || '').trim();
+}
+
+export function applyPromptEntry(kind, text) {
+  if (kind === 'video') invokeAction('syncVidField', 'prompt', text);
+  else if (kind === 'swap') invokeAction('syncSwapField', 'customPrompt', text);
+  else invokeAction('syncImgField', 'prompt', text);
+  toast('已一键填入提示词');
+}
+
+export async function captureDraftPrompt(kind, rawText) {
+  const txt = String(rawText || '').trim();
+  if (txt.length < 4 || lastDraftSent[kind] === txt) return;
+  lastDraftSent[kind] = txt;
+  try {
+    const data = await callApiJson('/api/prompts/temp', {
+      method: 'POST',
+      body: JSON.stringify({ kind, text: txt })
+    });
+    promptBank = { temp: data.temp || [], saved: data.saved || [] };
+    renderPromptHistories();
+  } catch {}
+}
+
+export async function saveCurrentPrompt(kind, btn) {
+  const txt = getPromptTextByKind(kind);
+  if (!txt) return toast('请先输入提示词内容再保存');
+  try {
+    const data = await callApiJson('/api/prompts/saved', {
+      method: 'POST',
+      body: JSON.stringify({ kind, text: txt })
+    });
+    promptBank = { temp: data.temp || [], saved: data.saved || [] };
+    renderPromptHistories();
+    const fold = btn?.closest?.('details.ph-fold');
+    if (fold) fold.open = true;
+    toast('已永久保存提示词（重启后仍保留）');
+  } catch (err) { toast(err.message); }
+}
+
+export async function savePromptFromTemp(id) {
+  const item = (promptBank.temp || []).find(x => x.id === id);
+  if (!item) return;
+  try {
+    const data = await callApiJson('/api/prompts/saved', {
+      method: 'POST',
+      body: JSON.stringify({ kind: item.kind, text: item.text })
+    });
+    promptBank = { temp: data.temp || [], saved: data.saved || [] };
+    renderPromptHistories();
+    toast('已永久保存提示词（重启后仍保留）');
+  } catch (err) { toast(err.message); }
+}
+
+export async function deletePromptEntry(scope, id) {
+  try {
+    const url = scope === 'saved'
+      ? '/api/prompts/saved/' + encodeURIComponent(id)
+      : '/api/prompts/temp/' + encodeURIComponent(id);
+    const data = await callApiJson(url, { method: 'DELETE' });
+    promptBank = { temp: data.temp || [], saved: data.saved || [] };
+    renderPromptHistories();
+    toast(scope === 'saved' ? '已删除已保存提示词' : '已移除临时记录');
+  } catch (err) { toast(err.message); }
+}
+
+export function fillPromptById(scope, id) {
+  const list = scope === 'saved' ? (promptBank.saved || []) : (promptBank.temp || []);
+  const item = list.find(x => x.id === id);
+  if (item) applyPromptEntry(item.kind, item.text);
+}
+
+export function renderPromptHistories() {
+  document.querySelectorAll('details.ph-fold[data-prompt-kind]').forEach(fold => {
+    const kind = fold.dataset.promptKind || 'video';
+    const savedList = (promptBank.saved || []).filter(x => x.kind === kind);
+    const savedSet = new Set(savedList.map(x => x.text));
+    const tempList = (promptBank.temp || []).filter(x => x.kind === kind);
+    const total = savedList.length + tempList.length;
+    const cntEl = fold.querySelector('.ph-cnt');
+    if (cntEl) {
+      cntEl.textContent = total ? `（已保存 ${savedList.length} · 临时 ${tempList.length}）` : '（暂无记录）';
+    }
+    const body = fold.querySelector('.ph-body');
+    if (!body) return;
+    if (!total) {
+      body.innerHTML = '<div class="ph-note">暂无提示词记录：写完或生成后会自动暂存（下次启动自动清空），点「+ 保存当前」可永久保留。</div>';
+      return;
+    }
+    const rows = [
+      '<div class="ph-note">未单独保存的临时记录在下次启动时自动清空；点击内容或「填入」可一键填充。</div>'
+    ];
+    savedList.forEach(item => {
+      rows.push(`<div class="ph-row">
+        <span class="ph-tag saved">已保存</span>
+        <span class="ph-txt" data-i18n-skip title="${esc(item.text)}" data-scope="saved" data-id="${esc(item.id)}" onclick="fillPromptById(this.dataset.scope, this.dataset.id)">${esc(item.title || item.text)}</span>
+        <div class="ph-ops">
+          <button type="button" class="btn btn-sm btn-blue" data-scope="saved" data-id="${esc(item.id)}" onclick="fillPromptById(this.dataset.scope, this.dataset.id)">填入</button>
+          <button type="button" class="btn btn-sm" title="删除" data-scope="saved" data-id="${esc(item.id)}" onclick="deletePromptEntry(this.dataset.scope, this.dataset.id)">×</button>
+        </div>
+      </div>`);
+    });
+    tempList.forEach(item => {
+      const alreadySaved = savedSet.has(item.text);
+      rows.push(`<div class="ph-row">
+        <span class="ph-tag temp">临时</span>
+        <span class="ph-txt" data-i18n-skip title="${esc(item.text)}" data-scope="temp" data-id="${esc(item.id)}" onclick="fillPromptById(this.dataset.scope, this.dataset.id)">${esc(item.title || item.text)}</span>
+        <div class="ph-ops">
+          <button type="button" class="btn btn-sm btn-blue" data-scope="temp" data-id="${esc(item.id)}" onclick="fillPromptById(this.dataset.scope, this.dataset.id)">填入</button>
+          ${alreadySaved ? '' : `<button type="button" class="btn btn-sm" data-id="${esc(item.id)}" onclick="savePromptFromTemp(this.dataset.id)">保存</button>`}
+          <button type="button" class="btn btn-sm" title="移除临时记录" data-scope="temp" data-id="${esc(item.id)}" onclick="deletePromptEntry(this.dataset.scope, this.dataset.id)">×</button>
+        </div>
+      </div>`);
+    });
+    body.innerHTML = rows.join('');
+  });
+}
+
+/* ================= UNIFIED FILE UPLOAD, DRAG-DROP, LIGHTBOX & REF REORDER ================= */
+
+export function pickFile(target) {
+  filePickTarget = target;
+  const inp = document.getElementById('globalFileInput');
+  inp.value = '';
+  const isShotRm = target.startsWith('shotRefmod:');
+  inp.multiple = (target === 'vidMulti' || target === 'imgRef' || target === 'swapExtra' || target === 'refmodSrc' || isShotRm);
+  if (target === 'comfyJson') inp.accept = '.json,application/json';
+  else if (target === 'swapVid' || target === 'vidCanvas' || target === 'vidDetectCuts' || target === 'vidExtend' || target === 'vidDub') inp.accept = '.mp4,.mov,.mkv,.webm,.avi,video/*';
+  else if (target === 'vidMask') inp.accept = 'image/*,video/*';
+  else if (target === 'vidAudio') inp.accept = '.wav,.mp3,.m4a,.flac,.ogg,audio/*';
+  else if (target === 'upscaleInput' || target === 'vidControl' || target === 'swapControl') inp.accept = 'image/*,video/*';
+  else if (target === 'vidMulti' || target === 'refmodSrc' || isShotRm) inp.accept = 'image/*,video/*,.wav,.mp3,.m4a,.flac,.ogg';
+  else inp.accept = 'image/*';
+  inp.click();
+}
+
+export async function onFileInputChange(e) {
+  const files = Array.from(e.target.files || []);
+  if (!files.length) return;
+  await uploadFilesToTarget(filePickTarget, files);
+}
+
+export function classifyDroppedFile(f) {
+  const mime = (f?.type || '').toLowerCase();
+  const name = (f?.name || '').toLowerCase();
+  if (name.endsWith('.json') || mime === 'application/json') return 'json';
+  if (mime.startsWith('video/') || /\.(mp4|mov|mkv|webm|avi)$/.test(name)) return 'video';
+  if (mime.startsWith('audio/') || /\.(wav|mp3|m4a|flac|ogg|aac)$/.test(name)) return 'audio';
+  if (mime.startsWith('image/') || /\.(png|jpe?g|webp|bmp|gif|tiff?|avif)$/.test(name)) return 'image';
+  return 'other';
+}
+
+export function acceptDroppedFile(target, f) {
+  const kind = classifyDroppedFile(f);
+  if (target === 'comfyJson') return kind === 'json' ? '' : '请拖入工作流配置文件';
+  if (target === 'swapVid' || target === 'vidCanvas' || target === 'vidDetectCuts' || target === 'vidExtend' || target === 'vidDub') return kind === 'video' ? '' : '该上传框仅支持视频文件';
+  if (target === 'vidAudio') return kind === 'audio' ? '' : '该上传框仅支持音频文件';
+  if (target === 'vidMask' || target === 'upscaleInput' || target === 'vidControl' || target === 'swapControl') return (kind === 'image' || kind === 'video') ? '' : '该上传框仅支持图片或视频文件';
+  if (target === 'vidMulti' || target === 'refmodSrc' || target.startsWith('shotRefmod:')) return (kind === 'image' || kind === 'video' || kind === 'audio') ? '' : '请拖入图片或音视频文件';
+  return kind === 'image' ? '' : '该上传框仅支持图片文件';
+}
+
+export async function uploadFilesToTarget(target, fileList) {
+  const raw = Array.from(fileList || []);
+  if (!target || !raw.length) return;
+  if (target === 'comfyJson') {
+    const err = acceptDroppedFile(target, raw[0]);
+    if (err) { toast(err); return; }
+    const txt = await raw[0].text();
+    document.getElementById('comfyJsonInput').value = txt;
+    invokeAction('parseComfyJson');
+    return;
+  }
+  const isShotRm = target.startsWith('shotRefmod:');
+  const allowMulti = isShotRm || ['vidMulti', 'imgRef', 'swapExtra', 'refmodSrc'].includes(target);
+  let files = allowMulti ? raw : [raw[0]];
+  if (target === 'swapExtra') {
+    const curLen = Array.isArray(state.swap.extraRefs) ? state.swap.extraRefs.length : 0;
+    const remain = Math.max(0, 6 - curLen);
+    if (remain <= 0) {
+      toast('最多支持 6 张追加参考图');
+      return;
+    }
+    if (files.length > remain) {
+      toast(`最多保留前 ${remain} 张参考图`);
+      files = files.slice(0, remain);
+    }
+  }
+  const batchShotRm = [];
+  for (const f of files) {
+    const typeErr = acceptDroppedFile(target, f);
+    if (typeErr) { toast(typeErr); continue; }
+    try {
+      const fd = new FormData();
+      fd.append('file', f);
+      const resp = await fetch('/api/upload', { method: 'POST', body: fd });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.detail || '上传失败');
+      if (isShotRm) {
+        batchShotRm.push({ path: data.path, url: data.url, name: data.orig_name, media_type: data.media_type });
+      } else {
+        applyUploadedFile(target, data);
+      }
+    } catch (err) {
+      toast(err.message);
+    }
+  }
+  if (isShotRm && batchShotRm.length) {
+    const shotIdx = Number(target.split(':')[1]);
+    openRefmodModal('video', { shotIdx, prefillRefs: batchShotRm });
+  }
+}
+
+export function bindDropZones() {
+  if (window._dropZonesBound) return;
+  window._dropZonesBound = true;
+  let activeDrop = null;
+  const clearDrop = () => {
+    if (activeDrop) { activeDrop.classList.remove('dragover', 'drag-over'); activeDrop = null; }
+  };
+  const findDropTarget = (node) => {
+    if (activeRefDrag) return null;
+    const swapExtraDrop = node?.closest?.('#bSwapExtraWrap, #pSwapExtraWrap');
+    if (swapExtraDrop) return { drop: swapExtraDrop, target: 'swapExtra', cls: 'drag-over' };
+    const drop = node?.closest?.('.drop[onclick*="pickFile("]');
+    if (!drop) return null;
+    const m = (drop.getAttribute('onclick') || '').match(/pickFile\('([^']+)'\)/);
+    return m ? { drop, target: m[1], cls: 'dragover' } : null;
+  };
+  const hasFiles = (dt) => !activeRefDrag && !!dt && Array.from(dt.types || []).includes('Files');
+
+  document.addEventListener('dragenter', (e) => {
+    if (!hasFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    const hit = findDropTarget(e.target);
+    if (activeDrop && activeDrop !== hit?.drop) clearDrop();
+    if (hit) { activeDrop = hit.drop; activeDrop.classList.add(hit.cls); }
+  });
+  document.addEventListener('dragover', (e) => {
+    if (!hasFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    const hit = findDropTarget(e.target);
+    if (activeDrop && activeDrop !== hit?.drop) clearDrop();
+    if (hit) {
+      e.dataTransfer.dropEffect = 'copy';
+      activeDrop = hit.drop;
+      activeDrop.classList.add(hit.cls);
+    } else {
+      e.dataTransfer.dropEffect = 'none';
+    }
+  });
+  document.addEventListener('dragleave', (e) => {
+    if (!e.relatedTarget || (activeDrop && !activeDrop.contains(e.relatedTarget))) {
+      clearDrop();
+    }
+  });
+  document.addEventListener('drop', (e) => {
+    const hit = findDropTarget(e.target);
+    clearDrop();
+    if (!hasFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const files = e.dataTransfer?.files;
+    if (!files?.length) return;
+    if (!hit) { toast('请将文件拖入虚线上传框内'); return; }
+    uploadFilesToTarget(hit.target, files);
+  });
+}
+
+export function _classifyRatioJs(w, h) {
+  if (!w || !h) return '';
+  const r = w / h;
+  if (r >= 2.05) return '21:9';
+  if (r >= 1.55) return '16:9';
+  if (r >= 1.15) return '4:3';
+  if (r <= 0.65) return '9:16';
+  if (r <= 0.88) return '3:4';
+  return '1:1';
+}
+
+export function applySuggestedMediaAspect(kind, meta, fallbackUrl = '') {
+  const applyAsp = (asp, w, h) => {
+    if (!asp) return;
+    if (kind === 'video') {
+      if (state.video.aspect !== 'custom' && state.video.aspect !== asp) {
+        invokeAction('syncVidField', 'aspect', asp);
+        toast(`已按素材尺寸${w && h ? ` (${w}×${h})` : ''} 自动切换视频比例为 ${asp}`);
+      }
+    } else if (kind === 'image') {
+      if (state.image.aspect !== 'custom' && state.image.aspect !== asp) invokeAction('syncImgField', 'aspect', asp);
+    }
+  };
+  if (meta && meta.probed && meta.suggested_aspect) {
+    applyAsp(meta.suggested_aspect, meta.width, meta.height);
+    return;
+  }
+  if (fallbackUrl && typeof Image === 'function') {
+    const img = new Image();
+    img.onload = () => {
+      const w = img.naturalWidth || 0;
+      const h = img.naturalHeight || 0;
+      const asp = _classifyRatioJs(w, h);
+      if (asp) applyAsp(asp, w, h);
+    };
+    img.src = fallbackUrl;
+  }
+}
+
+export function applyUploadedFile(target, d) {
+  if (target === 'swapRole') {
+    state.swap.rolePath = d.path; state.swap.roleUrl = d.url; state.swap.roleThumbUrl = d.thumb_url || buildThumbUrl(d.url, '', 360); state.swap.roleName = d.orig_name;
+    invokeAction('renderSwapDrops');
+    invokeAction('renderSwapAiInputsSummary');
+    invokeAction('updateSwapPinsHint');
+    if (state.swap.engine !== 'viggle_edit' && appStatus?.llm_enabled && appStatus?.config?.llm_auto_analyze) invokeAction('aiAnalyzeSwap', 'role');
+  } else if (target === 'swapVid') {
+    state.swap.vidPath = d.path; state.swap.vidUrl = d.url; state.swap.vidThumbUrl = d.thumb_url || buildThumbUrl(d.url, '', 360); state.swap.vidName = d.orig_name; state.swap.vidMeta = d.meta;
+    const vDur = Number(d.meta?.duration || 0);
+    if (vDur > 0) {
+      if (vDur <= 5.5) invokeAction('syncSwapField', 'start', 0);
+      else if ((state.swap.startSec || 0) + 5.17 > vDur) invokeAction('syncSwapField', 'start', Math.max(0, Math.floor((vDur - 5.2) * 2) / 2));
+    }
+    invokeAction('renderSwapDrops');
+    invokeAction('renderSwapAiInputsSummary');
+    invokeAction('syncSwapField', 'aspect', state.swap.aspect);
+    if (state.swap.engine !== 'viggle_edit' && appStatus?.llm_enabled && appStatus?.config?.llm_auto_analyze) invokeAction('aiAnalyzeSwap', 'video');
+  } else if (target === 'swapExtra') {
+    if (state.swap.extraRefs.length < 6) {
+      state.swap.extraRefs.push({
+        path: d.path,
+        url: d.url,
+        thumbUrl: d.thumb_url || buildThumbUrl(d.url, '', 360),
+        name: d.orig_name,
+        role: 'outfit',
+        customRole: '',
+      });
+    } else {
+      toast('最多支持 6 张追加参考图');
+    }
+    renderSwapExtras();
+  } else if (target === 'swapMask') {
+    state.swap.maskPath = d.path; state.swap.maskName = d.orig_name;
+    document.getElementById('psMaskBtn').textContent = d.orig_name;
+    document.getElementById('psMaskClr').classList.remove('hidden');
+  } else if (target === 'vidSingle') {
+    state.video.singlePath = d.path; state.video.singleUrl = d.url; state.video.singleThumbUrl = d.thumb_url || buildThumbUrl(d.url, '', 360); state.video.singleName = d.orig_name; state.video.singleMeta = d.meta || null;
+    invokeAction('renderVidDrops');
+    applySuggestedMediaAspect('video', d.meta, d.url);
+  } else if (target === 'vidMulti') {
+    const imgCount = state.video.multiItems.filter(x => x.media_type === 'image').length;
+    const vidCount = state.video.multiItems.filter(x => x.media_type === 'video').length;
+    const audCount = state.video.multiItems.filter(x => x.media_type === 'audio').length;
+    if (d.media_type === 'image' && imgCount >= 9) { toast('多参模式最多支持 9 张参考图片'); return; }
+    if (d.media_type === 'video' && vidCount >= 16) { toast('多视频参考上限为 16 个视频'); return; }
+    if (d.media_type === 'audio' && audCount >= 16) { toast('多参模式最多 16 个参考音频'); return; }
+    state.video.multiItems.push({ path: d.path, url: d.url, thumbUrl: d.thumb_url || buildThumbUrl(d.url, '', 360), name: d.orig_name, media_type: d.media_type });
+    invokeAction('renderVidMultiList');
+  } else if (target === 'vidFirst') {
+    const hadFirst = !!state.video.firstPath;
+    state.video.firstPath = d.path; state.video.firstUrl = d.url; state.video.firstThumbUrl = d.thumb_url || buildThumbUrl(d.url, '', 360); state.video.firstName = d.orig_name; state.video.firstMeta = d.meta || null;
+    invokeAction('renderVidDrops');
+    if (!hadFirst || !state.video.lastPath) applySuggestedMediaAspect('video', d.meta, d.url);
+    if (state.video.submode === 'shots') invokeAction('renderShotCards');
+  } else if (target === 'vidLast') {
+    state.video.lastPath = d.path; state.video.lastUrl = d.url; state.video.lastThumbUrl = d.thumb_url || buildThumbUrl(d.url, '', 360); state.video.lastName = d.orig_name; state.video.lastMeta = d.meta || null;
+    invokeAction('renderVidDrops');
+    if (!state.video.firstPath) applySuggestedMediaAspect('video', d.meta, d.url);
+  } else if (target === 'shotsGlobalRef') {
+    if (!Array.isArray(state.video.shotsRefs)) state.video.shotsRefs = [];
+    if (state.video.shotsRefs.length >= 9) return toast('全局参考图最多支持 9 张');
+    state.video.shotsRefs.push({ path: d.path, url: d.url, name: d.orig_name, media_type: d.media_type || 'image', sizeMode: '', promptOnly: false });
+    invokeAction('renderShotsGlobalRefs');
+    refreshCompatibilitySelects();
+    updateStepSummaries();
+  } else if (target.startsWith('shotRef:')) {
+    const idx = Number(target.split(':')[1]);
+    const sh = (state.video.shots || [])[idx];
+    if (sh) {
+      if (!Array.isArray(sh.ref)) sh.ref = sh.ref ? [String(sh.ref)] : [];
+      if (!Array.isArray(sh.refMeta)) sh.refMeta = [];
+      if (sh.ref.length >= 9) return toast('单镜参考图最多支持 9 张');
+      sh.ref.push(d.path);
+      sh.refMeta.push({ path: d.path, url: d.url, name: d.orig_name });
+      invokeAction('renderShotCards');
+      refreshCompatibilitySelects();
+      updateStepSummaries();
+    }
+  } else if (target.startsWith('shotFirst:') || target.startsWith('shotLast:')) {
+    const idx = Number(target.split(':')[1]);
+    const sh = (state.video.shots || [])[idx];
+    if (sh) {
+      if (target.startsWith('shotFirst:')) {
+        sh.first_frame = d.path; sh.first_url = d.url; sh.first_name = d.orig_name;
+        if (idx > 0 && sh.chain !== false) {
+          sh.chain = false;
+          toast('已指定首帧图，自动关闭承接上一镜');
+        }
+      } else {
+        sh.last_frame = d.path; sh.last_url = d.url; sh.last_name = d.orig_name;
+      }
+      invokeAction('renderShotCards');
+      updateStepSummaries();
+    }
+  } else if (target === 'vidAudio') {
+    state.video.audioPath = d.path; state.video.audioName = d.orig_name;
+    document.getElementById('pvAudioBtn').textContent = d.orig_name;
+  } else if (target === 'vidCanvas') {
+    state.video.canvasPath = d.path; state.video.canvasUrl = d.url; state.video.canvasThumbUrl = d.thumb_url || buildThumbUrl(d.url, '', 360); state.video.canvasName = d.orig_name;
+    invokeAction('renderInpaintDrops', 'video');
+    applySuggestedMediaAspect('video', d.meta, d.url);
+  } else if (target === 'vidMask') {
+    state.video.maskPath = d.path; state.video.maskUrl = d.url; state.video.maskThumbUrl = d.thumb_url || buildThumbUrl(d.url, '', 360); state.video.maskName = d.orig_name;
+    invokeAction('renderInpaintDrops', 'video');
+  } else if (target === 'vidExtend') {
+    state.video.extendPath = d.path; state.video.extendUrl = d.url; state.video.extendThumbUrl = d.thumb_url || buildThumbUrl(d.url, '', 360); state.video.extendName = d.orig_name; state.video.extendMeta = d.meta || null;
+    invokeAction('renderVidDrops');
+    applySuggestedMediaAspect('video', d.meta, '');
+  } else if (target === 'vidDub') {
+    state.video.dubPath = d.path; state.video.dubUrl = d.url; state.video.dubThumbUrl = d.thumb_url || buildThumbUrl(d.url, '', 360); state.video.dubName = d.orig_name; state.video.dubMeta = d.meta || null;
+    invokeAction('renderVidDrops');
+  } else if (target === 'imgCanvas') {
+    state.image.canvasPath = d.path; state.image.canvasUrl = d.url; state.image.canvasThumbUrl = d.thumb_url || buildThumbUrl(d.url, '', 360); state.image.canvasName = d.orig_name;
+    invokeAction('renderInpaintDrops', 'image');
+  } else if (target === 'imgMask') {
+    state.image.maskPath = d.path; state.image.maskUrl = d.url; state.image.maskThumbUrl = d.thumb_url || buildThumbUrl(d.url, '', 360); state.image.maskName = d.orig_name;
+    invokeAction('renderInpaintDrops', 'image');
+  } else if (target === 'refmodSrc') {
+    refmodDraftRefs.push({ path: d.path, url: d.url, thumbUrl: d.thumb_url || buildThumbUrl(d.url, '', 360), name: d.orig_name, media_type: d.media_type });
+    renderRefmodDraftList();
+  } else if (target === 'imgRef') {
+    if (state.image.refs.length < 9) state.image.refs.push({ path: d.path, url: d.url, thumbUrl: d.thumb_url || buildThumbUrl(d.url, '', 360), name: d.orig_name });
+    invokeAction('renderImgRefList');
+  } else if (target === 'vidControl' || target === 'swapControl') {
+    const kind = target === 'vidControl' ? 'video' : 'swap';
+    state[kind].controlMedia = d.path; state[kind].controlName = d.orig_name;
+    if (!state[kind].controlnet || state[kind].controlnet === 'off') state[kind].controlnet = 'auto';
+    renderControlUi(kind);
+    invokeAction('schedulePreview');
+  } else if (target === 'vidDetectCuts') {
+    invokeAction('applyDetectedCutsFromVideo', d.path);
+    return;
+  } else if (target === 'upscaleInput') {
+    state.upscale.inputPath = d.path;
+    state.upscale.inputUrl = d.url;
+    state.upscale.inputThumbUrl = d.thumb_url || buildThumbUrl(d.url, '', 360);
+    state.upscale.inputName = d.orig_name;
+    state.upscale.inputMediaType = d.media_type || (/\.(mp4|mov|mkv|webm|avi)$/i.test(d.orig_name || '') ? 'video' : 'image');
+    state.upscale.inputMeta = d.meta || null;
+    invokeAction('renderUpscaleDrops');
+  }
+  invokeAction('updateCli');
+}
+
+export function previewBySrc(src, name) {
+  if (!src) return;
+  document.getElementById('imgLightboxImg').src = src;
+  document.getElementById('imgLightboxName').textContent = name || '';
+  document.getElementById('imgLightbox').classList.add('show');
+}
+
+export function thumbAttrs(url, name, thumbUrl = '') {
+  const tUrl = thumbUrl || buildThumbUrl(url, '', 360) || url;
+  return `loading="lazy" src="${esc(tUrl)}" data-full-src="${esc(url)}" data-fallback-src="${esc(url)}" data-nm="${esc(name || '')}" onerror="onThumbImgError(this)" onclick="event.stopPropagation();previewBySrc(this.dataset.fullSrc||this.src,this.dataset.nm)" title="点击查看大图"`;
+}
+
+export function closePreview() {
+  const box = document.getElementById('imgLightbox');
+  if (!box || !box.classList.contains('show')) return;
+  box.classList.remove('show');
+  document.getElementById('imgLightboxImg').src = '';
+}
+
+export function reorderRefList(group, fromIdx, toIdx) {
+  const map = {
+    swapExtra: { list: () => state.swap.extraRefs, render: () => { invokeAction('renderSwapExtraList'); invokeAction('updateCli'); } },
+    vidMulti: { list: () => state.video.multiItems, render: () => { invokeAction('renderVidMultiList'); invokeAction('updateCli'); } },
+    imgRef: { list: () => state.image.refs, render: () => { invokeAction('renderImgRefList'); invokeAction('updateCli'); } },
+    refmodDraft: { list: () => refmodDraftRefs, render: () => renderRefmodDraftList() },
+  };
+  const cfg = map[group];
+  if (!cfg) return;
+  const arr = cfg.list();
+  if (!Array.isArray(arr) || fromIdx < 0 || toIdx < 0 || fromIdx >= arr.length || toIdx >= arr.length || fromIdx === toIdx) return;
+  const [moved] = arr.splice(fromIdx, 1);
+  arr.splice(toIdx, 0, moved);
+  cfg.render();
+}
+
+export function attachRefReorderHandlers(containerIds, group) {
+  for (const id of containerIds) {
+    const el = document.getElementById(id);
+    if (!el || el.dataset.dragBound === '1' || typeof el.addEventListener !== 'function') continue;
+    el.dataset.dragBound = '1';
+    el.addEventListener('dragstart', (e) => {
+      const chip = e.target?.closest?.('.ref-chip[data-ref-idx]');
+      if (!chip || chip.dataset.refGroup !== group) return;
+      if (['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(e.target?.tagName || '')) {
+        e.preventDefault();
+        return;
+      }
+      const index = Number(chip.dataset.refIdx);
+      if (Number.isNaN(index)) return;
+      activeRefDrag = { group, index };
+      chip.classList.add('dragging');
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData(TELA_REF_DRAG_MIME, JSON.stringify({ group, index }));
+      }
+    });
+    el.addEventListener('dragover', (e) => {
+      if (!activeRefDrag || activeRefDrag.group !== group) return;
+      const chip = e.target?.closest?.('.ref-chip[data-ref-idx]');
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+      el.querySelectorAll('.ref-chip.drag-over').forEach(n => { if (n !== chip) n.classList.remove('drag-over'); });
+      if (chip && chip.dataset.refGroup === group && Number(chip.dataset.refIdx) !== activeRefDrag.index) {
+        chip.classList.add('drag-over');
+      }
+    });
+    el.addEventListener('dragleave', (e) => {
+      const chip = e.target?.closest?.('.ref-chip[data-ref-idx]');
+      if (chip && !chip.contains(e.relatedTarget)) chip.classList.remove('drag-over');
+    });
+    el.addEventListener('drop', (e) => {
+      if (!activeRefDrag || activeRefDrag.group !== group) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const chip = e.target?.closest?.('.ref-chip[data-ref-idx]');
+      let fromIdx = activeRefDrag.index;
+      try {
+        const raw = e.dataTransfer?.getData(TELA_REF_DRAG_MIME);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed?.group === group && typeof parsed.index === 'number') fromIdx = parsed.index;
+        }
+      } catch {}
+      const toIdx = chip ? Number(chip.dataset.refIdx) : -1;
+      activeRefDrag = null;
+      el.querySelectorAll('.ref-chip.dragging,.ref-chip.drag-over').forEach(n => n.classList.remove('dragging', 'drag-over'));
+      if (!Number.isNaN(toIdx) && toIdx >= 0 && toIdx !== fromIdx) {
+        reorderRefList(group, fromIdx, toIdx);
+      }
+    });
+    el.addEventListener('dragend', () => {
+      activeRefDrag = null;
+      el.querySelectorAll('.ref-chip.dragging,.ref-chip.drag-over').forEach(n => n.classList.remove('dragging', 'drag-over'));
+    });
+  }
+}
+
+export function _refChipOrdHtml(group, i, len) {
+  return len > 1
+    ? `<span class="ref-ord-btns"><button type="button" class="btn btn-sm" style="padding:1px 5px;font-size:11px;" ${i === 0 ? 'disabled' : ''} onclick="event.stopPropagation();reorderRefList('${group}',${i},${i - 1})" title="上移">↑</button><button type="button" class="btn btn-sm" style="padding:1px 5px;font-size:11px;" ${i === len - 1 ? 'disabled' : ''} onclick="event.stopPropagation();reorderRefList('${group}',${i},${i + 1})" title="下移">↓</button></span>`
+    : '';
+}
+
+export function _dropDimPill(meta) {
+  return (meta && meta.probed && meta.width && meta.height)
+    ? `<span class="drop-meta-pill">${meta.width}×${meta.height} · ${esc(meta.suggested_aspect || '')}</span>`
+    : '';
+}
+
+export function _formatRefWithModifiers(it) {
+  if (!it || !it.path) return '';
+  let out = String(it.path);
+  const sz = String(it.sizeMode || '').trim().toLowerCase();
+  if (sz === 'match' || sz === 'max') out += ':' + sz;
+  if (it.promptOnly) out += ':prompt';
+  return out;
+}
+
+function _mpRefreshRefGroup(group) {
+  if (group === 'vidMulti') invokeAction('renderVidMultiList');
+  else if (group === 'imgRef') invokeAction('renderImgRefList');
+  else invokeAction('renderSwapExtraList');
+  invokeAction('schedulePreview');
+}
+
+export function setRefItemMod(group, idx, field, val) {
+  const arr = group === 'vidMulti' ? state.video.multiItems : (group === 'imgRef' ? state.image.refs : state.swap.extraRefs);
+  if (!arr || !arr[idx]) return;
+  if (field === 'sizeMode') arr[idx].sizeMode = String(val || '');
+  _mpRefreshRefGroup(group);
+}
+
+export function toggleRefPromptOnly(group, idx) {
+  const arr = group === 'vidMulti' ? state.video.multiItems : (group === 'imgRef' ? state.image.refs : state.swap.extraRefs);
+  if (!arr || !arr[idx]) return;
+  arr[idx].promptOnly = !arr[idx].promptOnly;
+  _mpRefreshRefGroup(group);
+}
+
+/* ================= @ REFERENCE AUTOCOMPLETE POPOVER ================= */
+
+export function getRefCandidatesForInput(el) {
+  if (el?.id === 'promptExpandTextarea' && _promptExpandTarget) {
+    el = _promptExpandTarget;
+  }
+  const id = el?.id || '';
+  const out = [];
+  const add = (tag, name, url, kind = 'image') => out.push({ tag, name: name || '', url: url || '', kind });
+  if (id === 'bVidPrompt' || id === 'pVidPrompt') {
+    const v = state.video;
+    if (v.submode === 'multiref') {
+      let p = 0, vi = 0, au = 0;
+      (v.multiItems || []).forEach(it => {
+        if (it.media_type === 'video') add(`<Video ${++vi}>`, it.name, '', 'video');
+        else if (it.media_type === 'audio') add(`<Audio ${++au}>`, it.name, '', 'audio');
+        else add(`<Picture ${++p}>`, it.name, it.url, 'image');
+      });
+    } else if (v.submode === 'fl2va') {
+      if (v.firstUrl) add('<Picture 1>', '首帧 · ' + v.firstName, v.firstUrl, 'image');
+      if (v.lastUrl) add('<Picture 2>', '尾帧 · ' + v.lastName, v.lastUrl, 'image');
+    } else if (v.singleUrl) {
+      add('<Picture 1>', v.singleName, v.singleUrl, 'image');
+    }
+  } else if (id === 'bSwapEditPrompt' || id === 'pSwapCustomPrompt') {
+    if (state.swap.roleUrl) add('<Picture 1>', state.swap.roleName || '角色图', state.swap.roleUrl, 'image');
+    (state.swap.extraRefs || []).forEach((x, i) => add(`<Picture ${i + 2}>`, x.name, x.url, 'image'));
+    if (state.swap.vidUrl) add('<Video 1>', state.swap.vidName || '原视频', '', 'video');
+  } else if (id === 'bImgPrompt' || id === 'pImgPrompt') {
+    (state.image.refs || []).forEach((x, i) => add(`<Picture ${i + 1}>`, x.name, x.url, 'image'));
+  }
+  return out;
+}
+
+export function hideRefPop() {
+  const box = document.getElementById('refPop');
+  if (box) box.classList.remove('show');
+  refPopState.el = null; refPopState.items = []; refPopState.idx = 0;
+}
+
+export function renderRefPop() {
+  const box = document.getElementById('refPop');
+  if (!box || !refPopState.el) return;
+  const items = refPopState.items;
+  const head = items[0]?.off ? '' : '<div class="rh">插入素材引用 · ↑↓ 选择，Enter 确认，Esc 取消</div>';
+  box.innerHTML = head + items.map((it, i) => {
+    if (it.off) return `<div class="ri off"><span class="nm">${esc(it.name)}</span></div>`;
+    const sw = it.url
+      ? `<img src="${esc(it.url)}" alt="" />`
+      : `<div class="swatch" style="min-width:26px;height:26px;padding:0 5px;font-size:10px;background:${it.kind === 'video' ? '#0EA5E9' : '#7C3AED'};">${it.kind === 'video' ? '视频' : '音频'}</div>`;
+    return `<div class="ri${i === refPopState.idx ? ' on' : ''}" data-i="${i}">${sw}<span class="tg mono" data-i18n-skip>${esc(it.tag)}</span><span class="nm" data-i18n-skip>${esc(it.name)}</span></div>`;
+  }).join('');
+  box.classList.add('show');
+  const r = refPopState.el.getBoundingClientRect();
+  const bh = Math.min(box.offsetHeight || 160, 260);
+  const bw = Math.min(box.offsetWidth || 320, 380);
+  box.style.left = Math.round(Math.max(10, Math.min(r.left + 8, window.innerWidth - bw - 12))) + 'px';
+  const below = r.bottom + 5;
+  const topPos = (below + bh + 10 <= window.innerHeight) ? below : Math.max(64, r.top - bh - 5);
+  box.style.top = Math.round(topPos) + 'px';
+  box.querySelectorAll('.ri[data-i]').forEach(node => {
+    node.addEventListener('mousedown', ev => { ev.preventDefault(); pickRefItem(Number(node.dataset.i)); });
+  });
+}
+
+export function updateRefPop(ta) {
+  const pos = ta.selectionStart ?? 0;
+  const m = ta.value.slice(0, pos).match(/(^|[^\w@])@([^\s\n@]{0,20})$/u);
+  if (!m) { hideRefPop(); return; }
+  const at = pos - m[2].length - 1;
+  const all = getRefCandidatesForInput(ta);
+  const q = m[2].toLowerCase();
+  let items = q ? all.filter(x => (x.tag + ' ' + x.name).toLowerCase().includes(q)) : all.slice();
+  if (!all.length) items = [{ tag: '', name: '当前尚未上传参考素材，请先在上方添加图片或视频', url: '', off: true }];
+  else if (!items.length) { hideRefPop(); return; }
+  refPopState.el = ta; refPopState.at = at; refPopState.items = items; refPopState.idx = 0;
+  renderRefPop();
+}
+
+export function pickRefItem(i) {
+  const it = refPopState.items[i], ta = refPopState.el;
+  if (!it || it.off || !ta) return;
+  const at = refPopState.at, pos = ta.selectionStart ?? ta.value.length;
+  const txt = ta.value.slice(0, at) + it.tag + ' ' + ta.value.slice(pos);
+  hideRefPop();
+  if (ta.id === 'bVidPrompt' || ta.id === 'pVidPrompt') invokeAction('syncVidField', 'prompt', txt);
+  else if (ta.id === 'bSwapEditPrompt' || ta.id === 'pSwapCustomPrompt') invokeAction('syncSwapField', 'customPrompt', txt);
+  else if (ta.id === 'bImgPrompt' || ta.id === 'pImgPrompt') invokeAction('syncImgField', 'prompt', txt);
+  else ta.value = txt;
+  ta.focus();
+  const np = at + it.tag.length + 1;
+  ta.setSelectionRange(np, np);
+}
+
+export function bindRefAutocomplete(ta) {
+  if (!ta) return;
+  ta.addEventListener('input', () => updateRefPop(ta));
+  ta.addEventListener('click', () => updateRefPop(ta));
+  ta.addEventListener('keydown', e => {
+    const box = document.getElementById('refPop');
+    if (!box?.classList.contains('show') || refPopState.el !== ta) return;
+    if (refPopState.items[0]?.off) { if (e.key === 'Escape') { e.preventDefault(); hideRefPop(); } return; }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const n = refPopState.items.length;
+      refPopState.idx = (refPopState.idx + (e.key === 'ArrowDown' ? 1 : n - 1)) % n;
+      renderRefPop();
+    } else if (e.key === 'Enter' || e.key === 'Tab') {
+      e.preventDefault(); pickRefItem(refPopState.idx);
+    } else if (e.key === 'Escape') {
+      e.preventDefault(); hideRefPop();
+    }
+  });
+  ta.addEventListener('blur', () => setTimeout(hideRefPop, 150));
+}
+
+/* ================= REFMOD MANAGEMENT & BUILDER MODAL ================= */
+
+export function addRefmodFromSelect(kind, selId) {
+  const sel = document.getElementById(selId);
+  const name = (sel?.value || '').trim();
+  if (!name) return toast('请先选择或新建 RefMod 模块');
+  const list = state[kind]?.refmods || [];
+  if (list.some(x => x.name === name)) return toast('该 RefMod 已挂载');
+  list.push({ name, strength: 1.0, copies: 1 });
+  renderRefmodLists(kind);
+  invokeAction('schedulePreview');
+}
+
+export function _normalizeRefmodItems(list) {
+  if (!Array.isArray(list)) return [];
+  return list.map(rm => {
+    if (rm && typeof rm === 'object') {
+      const parsedSt = Number(rm.strength);
+      return {
+        name: String(rm.name || '').trim(),
+        strength: Number.isFinite(parsedSt) ? Math.max(0, Math.min(1, parsedSt)) : 1.0,
+        copies: Math.max(1, Number(rm.copies) || 1)
+      };
+    }
+    const p = _mpParseRefmod(rm);
+    return { name: p.name, strength: p.strength, copies: 1 };
+  }).filter(rm => rm.name);
+}
+
+export function setGlobalRefmodStrength(kind, idx, rawVal) {
+  const list = state[kind]?.refmods || [];
+  if (!list[idx]) return;
+  const st = Math.max(0, Math.min(1, numOr(rawVal, 1.0)));
+  list[idx].strength = st;
+  const map = { swap: ['bsRefmodList', 'psRefmodList'], video: ['bvRefmodList', 'pvRefmodList'], image: ['biRefmodList', 'piRefmodList'] };
+  (map[kind] || []).forEach(cid => {
+    const inp = document.getElementById(cid)?.querySelectorAll('.rm-str-inp')[idx];
+    if (inp && document.activeElement !== inp) inp.value = String(st);
+  });
+  invokeAction('schedulePreview');
+}
+
+export function renderRefmodLists(kind) {
+  state[kind].refmods = _normalizeRefmodItems(state[kind]?.refmods || []);
+  const list = state[kind].refmods;
+  const html = list.map((rm, idx) => `
+    <span class="pill active">
+      <span class="mono" data-i18n-skip>${esc(rm.name)}</span>
+      <input type="number" class="mono rm-str-inp" value="${rm.strength ?? 1.0}" min="0" max="1" step="0.1" title="权重强度 (0~1)" onchange="setGlobalRefmodStrength('${kind}',${idx},this.value)" />
+      <span class="pill-del" onclick="state['${kind}'].refmods.splice(${idx},1);renderRefmodLists('${kind}');schedulePreview()">×</span>
+    </span>`).join('');
+  const map = { swap: ['bsRefmodList', 'psRefmodList'], video: ['bvRefmodList', 'pvRefmodList'], image: ['biRefmodList', 'piRefmodList'] };
+  (map[kind] || []).forEach(id => { const el = document.getElementById(id); if (el) el.innerHTML = html; });
+  if (kind === 'swap') invokeAction('renderSwapDrops');
+}
+
+export function deleteSelectedRefmod(selId) {
+  const sel = document.getElementById(selId);
+  const name = (sel?.value || '').trim();
+  if (!name) return toast('请先在下拉框中选择要删除的 RefMod');
+  deleteRefmodByName(name);
+}
+
+export async function deleteRefmodByName(rawName) {
+  const stem = _mpParseRefmod(rawName).name;
+  if (!stem) return;
+  const i18n = _mpGetI18n();
+  if (!confirm(i18n.text(`确定从磁盘永久删除 RefMod 模块「${i18n.protect(stem)}」？删除后需要重新编译才可使用。`))) return;
+  try {
+    await callApiJson('/api/refmods/' + encodeURIComponent(stem), { method: 'DELETE' });
+    ['swap', 'video', 'image'].forEach(k => {
+      if (state[k]?.refmods) {
+        state[k].refmods = state[k].refmods.filter(x => String(x.name || '').toLowerCase() !== stem.toLowerCase());
+      }
+    });
+    (state.video.shots || []).forEach(sh => {
+      if (!sh) return;
+      if (Array.isArray(sh.refmod)) {
+        sh.refmod = sh.refmod.filter(x => _mpParseRefmod(x).name.toLowerCase() !== stem.toLowerCase());
+      } else if (typeof sh.refmod === 'string' && _mpParseRefmod(sh.refmod).name.toLowerCase() === stem.toLowerCase()) {
+        sh.refmod = [];
+      }
+    });
+    ['swap', 'video', 'image'].forEach(k => renderRefmodLists(k));
+    if (state.video.submode === 'shots') invokeAction('renderShotCards');
+    await invokeAction('loadStatus');
+    renderRefmodModalExisting();
+    invokeAction('schedulePreview');
+    toast(`已从磁盘删除 RefMod：${stem}`);
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
+export function renderRefmodModalExisting() {
+  const box = document.getElementById('rmExistingList');
+  if (!box) return;
+  const rms = appStatus?.models?.available_refmods || [];
+  if (!rms.length) {
+    box.innerHTML = '<div class="sub">暂无已编译的 RefMod 文件</div>';
+    return;
+  }
+  box.innerHTML = rms.map(r => `
+    <div class="rm-mgr-row">
+      <div style="min-width:0;display:flex;align-items:center;gap:7px;">
+        <span class="mono" style="font-weight:600;" data-i18n-skip>${esc(r.name)}</span>
+        <span class="badge b-blue">${esc(r.concept || 'latent')}</span>
+        <span class="sub mono">${r.size_mb}M${r.from_fallback ? ' · 只读' : ''}</span>
+      </div>
+      ${r.from_fallback ? '<span class="sub">外部只读</span>' : `<button type="button" class="btn btn-sm" style="color:var(--red);" onclick="deleteRefmodByName('${esc(r.name)}')">删除文件</button>`}
+    </div>`).join('');
+}
+
+export function openRefmodModal(defaultKind, opts = {}) {
+  const hasTarget = opts && opts.shotIdx != null && !Number.isNaN(Number(opts.shotIdx));
+  const shotIdx = hasTarget ? Number(opts.shotIdx) : -1;
+  pendingShotRefmodAttach = hasTarget ? { shotIdx, expectedName: '' } : null;
+  refmodDraftRefs = Array.isArray(opts?.prefillRefs) ? [...opts.prefillRefs] : [];
+  const defaultName = hasTarget ? `shot_${shotIdx + 1}_${String(Math.floor(Date.now() / 1000)).slice(-4)}` : '';
+  document.getElementById('rmName').value = opts?.defaultName || defaultName;
+  document.getElementById('rmDesc').value = '';
+  document.getElementById('rmConcept').value = defaultKind === 'swap' ? 'character' : 'scene';
+  const noteEl = document.getElementById('rmAutoTargetNote');
+  if (noteEl) {
+    noteEl.classList.toggle('hidden', !hasTarget);
+    if (hasTarget) noteEl.textContent = `编译完成后将自动挂入：镜头 ${shotIdx + 1}`;
+  }
+  renderRefmodDraftList();
+  renderRefmodModalExisting();
+  openModal('refmodModal');
+}
+
+export function renderRefmodDraftList() {
+  const box = document.getElementById('rmSrcList');
+  if (!box) return;
+  const len = refmodDraftRefs.length;
+  box.innerHTML = refmodDraftRefs.map((it, idx) => `
+    <div class="ref-chip" draggable="true" data-ref-group="refmodDraft" data-ref-idx="${idx}" title="可拖动调整参考顺序">
+      <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+        <span class="ref-drag-handle" data-i18n-skip>⋮⋮</span>
+        ${it.url && it.media_type === 'image' ? `<img ${thumbAttrs(it.url, it.name)} />` : `<span class="badge b-blue">${esc(it.media_type || 'file')}</span>`}
+        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" data-i18n-skip>${esc(it.name)}</span>
+      </div>
+      <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
+        ${_refChipOrdHtml('refmodDraft', idx, len)}
+        <button type="button" class="btn btn-sm" onclick="event.stopPropagation();refmodDraftRefs.splice(${idx},1);renderRefmodDraftList()">×</button>
+      </div>
+    </div>`).join('') || '<div class="sub">尚未选择参考素材（支持图片、视频或音频）</div>';
+  attachRefReorderHandlers(['rmSrcList'], 'refmodDraft');
+}
+
+export async function submitBuildRefmod() {
+  const name = document.getElementById('rmName').value.trim();
+  if (!name) return toast('请填写模块名称');
+  if (!refmodDraftRefs.length) return toast('请先选择至少 1 个参考素材');
+  if (pendingShotRefmodAttach) pendingShotRefmodAttach.expectedName = name;
+  try {
+    await callApiJson('/api/refmod', {
+      method: 'POST',
+      body: JSON.stringify({
+        name,
+        ref_items: refmodDraftRefs.map(x => x.path),
+        concept: document.getElementById('rmConcept').value,
+        retention: document.getElementById('rmRetention').value,
+        dtype: document.getElementById('rmDtype').value,
+        ref_size_mode: document.getElementById('rmSizeMode')?.value || '1mp',
+        description: document.getElementById('rmDesc').value.trim(),
+      })
+    });
+    closeModal('refmodModal');
+    callStartTaskWatch();
+    toast('开始编译 RefMod：' + name);
+  } catch (err) {
+    pendingShotRefmodAttach = null;
+    toast(err.message);
+  }
+}
+
+export const SWAP_EXTRA_ROLES = [
+  { val: 'outfit', label: '服装配饰', en: 'outfit/accessories' },
+  { val: 'prop', label: '手持道具', en: 'handheld prop' },
+  { val: 'bg', label: '背景环境', en: 'background environment' },
+  { val: 'symbol', label: '符号元素', en: 'symbol or badge detail' },
+  { val: 'face', label: '角色补充', en: 'supplemental character angle' },
+  { val: 'other', label: '通用补充', en: 'supplementary visual detail' },
+  { val: 'custom', label: '自定义...', en: 'custom detail' },
+];
+
+function _swapExtraRoleLabel(item) {
+  const role = String(item?.role || 'outfit');
+  if (role === 'custom') return String(item?.customRole || '').trim() || '通用补充';
+  return SWAP_EXTRA_ROLES.find(r => r.val === role)?.label || role;
+}
+
+export function resolveSwapExtraRoles(refs = state.swap.extraRefs) {
+  return (Array.isArray(refs) ? refs : []).map(item => {
+    const role = String(item?.role || 'outfit').trim() || 'outfit';
+    if (role === 'custom') return String(item?.customRole || '').trim() || 'other';
+    return role;
+  });
+}
+
+export function renderSwapAiInputsSummary() {
+  const chips = [
+    `<span class="swap-ai-chip"><strong class="mono">&lt;Picture 1&gt;</strong> <span data-i18n-skip>${esc(state.swap.roleName || '未上传')}</span></span>`,
+    `<span class="swap-ai-chip"><strong class="mono">&lt;Video 1&gt;</strong> <span data-i18n-skip>${esc(state.swap.vidName || '未上传')}</span></span>`,
+  ];
+  (state.swap.extraRefs || []).forEach((x, idx) => {
+    chips.push(`<span class="swap-ai-chip"><strong class="mono">&lt;Picture ${idx + 2}&gt;</strong> <span>${esc(_swapExtraRoleLabel(x))}</span></span>`);
+  });
+  if ((state.swap.sceneNote || '').trim()) {
+    chips.push(`<span class="swap-ai-chip"><span>场景</span>: <span data-i18n-skip>${esc(state.swap.sceneNote.trim().slice(0, 26))}</span></span>`);
+  }
+  const cnt = (state.swap.rolePath ? 1 : 0) + (state.swap.vidPath ? 1 : 0) + (state.swap.extraRefs?.length || 0);
+  const html = chips.join('');
+  ['bSwapAiInputsSummary', 'pSwapAiInputsSummary'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.innerHTML = html;
+  });
+  ['bSwapAiInputsCount', 'pSwapAiInputsCount'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = `${cnt} 项`;
+  });
+  ['bSwapSceneNote', 'pSwapSceneNote'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el && document.activeElement !== el && el.value !== (state.swap.sceneNote || '')) {
+      el.value = state.swap.sceneNote || '';
+    }
+  });
+}
+
+export function syncSwapExtraRole(idx, field, val) {
+  const item = state.swap.extraRefs?.[idx];
+  if (!item) return;
+  if (field === 'role') {
+    item.role = String(val || 'outfit');
+    renderSwapExtras();
+  } else if (field === 'customRole') {
+    item.customRole = String(val ?? '');
+    renderSwapAiInputsSummary();
+    document.querySelectorAll?.(`[data-swap-extra-custom="${idx}"]`).forEach(el => {
+      if (el !== document.activeElement && el.value !== item.customRole) el.value = item.customRole;
+    });
+  }
+  invokeAction('updateCli');
+}
+
+export function renderSwapExtras() {
+  const isRemake = state.swap.engine === 'viggle_swap' || state.swap.engine === 'viggle_edit';
+  const len = state.swap.extraRefs.length;
+  const html = state.swap.extraRefs.map((x, i) => {
+    const roleVal = String(x.role || 'outfit');
+    const isCustom = roleVal === 'custom';
+    const roleOpts = SWAP_EXTRA_ROLES.map(r => `<option value="${r.val}"${r.val === roleVal ? ' selected' : ''}>${r.label}</option>`).join('');
+    return `
+    <div class="ref-chip" draggable="true" data-ref-group="swapExtra" data-ref-idx="${i}" title="可拖动调整参考顺序" style="flex-wrap:wrap;gap:6px;">
+      <div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1;">
+        <span class="ref-drag-handle" data-i18n-skip>⋮⋮</span>
+        <img ${thumbAttrs(x.url, x.name, x.thumbUrl)} /><span class="badge b-blue mono">${isRemake ? 'Ref #' + (i + 2) : '&lt;Picture ' + (i + 2) + '&gt;'}</span>
+        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" data-i18n-skip>${esc(x.name)}</span>
+      </div>
+      <div class="ref-role-row">
+        <select class="ref-role-sel" onchange="syncSwapExtraRole(${i},'role',this.value)" title="参考用途">${roleOpts}</select>
+        ${isCustom ? `<input type="text" class="ref-role-custom" data-swap-extra-custom="${i}" value="${esc(x.customRole || '')}" placeholder="自定义用途" oninput="syncSwapExtraRole(${i},'customRole',this.value)" />` : ''}
+        ${!isRemake ? `<select style="width:auto;min-width:66px;padding:2px 4px;font-size:11px;" onchange="setRefItemMod('swapExtra',${i},'sizeMode',this.value)"><option value="">Auto</option><option value="match"${x.sizeMode === 'match' ? ' selected' : ''} data-i18n-skip>:match</option><option value="max"${x.sizeMode === 'max' ? ' selected' : ''} data-i18n-skip>:max</option></select>` : ''}
+        ${!isRemake ? `<button type="button" class="btn btn-sm${x.promptOnly ? ' btn-blue' : ''}" style="padding:1px 6px;font-size:11px;" title="纯语义读入提示词（不编码潜空间）" onclick="event.stopPropagation();toggleRefPromptOnly('swapExtra',${i})" data-i18n-skip>:prompt</button>` : ''}
+        ${_refChipOrdHtml('swapExtra', i, len)}
+        <button class="btn btn-sm" onclick="event.stopPropagation();state.swap.extraRefs.splice(${i},1);renderSwapExtras();updateCli()">×</button>
+      </div>
+    </div>`;
+  }).join('');
+  ['bSwapExtraList', 'pSwapExtraList'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.innerHTML = html;
+  });
+  attachRefReorderHandlers(['bSwapExtraList', 'pSwapExtraList'], 'swapExtra');
+  renderSwapAiInputsSummary();
+  invokeAction('updateSwapPinsHint');
+  updateStepSummaries();
+}
+
+export function renderSwapExtraList() {
+  return renderSwapExtras();
+}
+
+export function buildSwapTemplateText({ style, target, role, subjectLead, resolvedRoles, sceneNote, keepBg, keepAudio }) {
+  const extraN = resolvedRoles.length;
+  const rolePhrase = (r) => SWAP_EXTRA_ROLES.find(p => p.val === r)?.en || String(r || 'supplementary visual detail');
+  const extraList = Array.from({ length: extraN }, (_, i) => `<Picture ${i + 2}>`).join(', ');
+  const others = keepBg ? 'other people, scene background, camera movement and lighting' : 'other people and camera movement';
+  if (style === 'h3_6section') {
+    const defs = ['subject_definitions:', `<Subject 1> is ${subjectLead} from <Picture 1>.`];
+    for (let i = 0; i < extraN; i++) defs.push(`<Picture ${i + 2}> provides ${rolePhrase(resolvedRoles[i])} for <Subject 1>.`);
+    defs.push(`<Subject 2> is ${target} in <Video 1>, the one being replaced.`);
+    defs.push(`<Subject 3> is everything else in <Video 1>: the ${others}.`, '<Video 1> is the source reference video.');
+    if (keepAudio) defs.push('<Audio 1> is the synchronized audio track of <Video 1> and is reused.');
+    const ret = [
+      '', 'summary:', `[video editing + reference generation${keepAudio ? ' + audio reuse' : ''}] Replace <Subject 2> in <Video 1> with <Subject 1> while keeping <Subject 3> consistent.`,
+      '', 'retention_analysis:',
+      '<Subject 1> (appears in [Shot 1]): fully_preserved - face, hairstyle, skin tone, and outfit from <Picture 1>.',
+      '<Subject 2> (position and motion): attribute_transfer - exact posture, position, actions, and timing transferred to <Subject 1>.',
+      `<Subject 3> (appears in [Shot 1]): fully_preserved - ${others} stay consistent with <Video 1>.`,
+    ];
+    if (keepAudio) ret.push('<Audio 1>: fully_copy - original synchronized audio track reused 1:1.');
+    const noteSentence = sceneNote ? ` Scene & camera guidance: ${sceneNote}.` : '';
+    return [
+      ...defs, ...ret, '', 'detailed_description:',
+      `[Shot 1] In the same framing as <Video 1>, <Subject 1> occupies the exact position of ${target}${extraList ? `, incorporating details from ${extraList},` : ','} performing the same actions and timing while ${others} match <Video 1>.${noteSentence}`,
+      '', 'overall_soundscape:', keepAudio ? 'The original synchronized audio of <Audio 1> continues uninterrupted.' : 'Natural ambient sound matching the scene.',
+      '', 'non_diegetic_music:', 'N/A',
+    ].join('\n');
+  }
+  const extraParts = Array.from({ length: extraN }, (_, i) => `${rolePhrase(resolvedRoles[i])} from <Picture ${i + 2}>`);
+  const extraClause = extraParts.length ? ` (incorporating ${extraParts.join(', ')})` : '';
+  const noteClause = sceneNote ? ` Scene guidance: ${sceneNote}.` : '';
+  return `Replace ${target} in <Video 1> with ${role} from <Picture 1>${extraClause}, keeping the exact face, hairstyle, skin tone, and clothing from <Picture 1> consistent in every frame, repeating the same actions and timing, and keeping the ${others} from <Video 1>.${noteClause}`;
+}
+
+registerActions({
+  loadPromptBank,
+  getPromptTextByKind,
+  applyPromptEntry,
+  captureDraftPrompt,
+  saveCurrentPrompt,
+  savePromptFromTemp,
+  deletePromptEntry,
+  fillPromptById,
+  renderPromptHistories,
+  pickFile,
+  onFileInputChange,
+  classifyDroppedFile,
+  acceptDroppedFile,
+  uploadFilesToTarget,
+  bindDropZones,
+  _classifyRatioJs,
+  applySuggestedMediaAspect,
+  applyUploadedFile,
+  previewBySrc,
+  thumbAttrs,
+  closePreview,
+  reorderRefList,
+  attachRefReorderHandlers,
+  _refChipOrdHtml,
+  _dropDimPill,
+  _formatRefWithModifiers,
+  setRefItemMod,
+  toggleRefPromptOnly,
+  getRefCandidatesForInput,
+  hideRefPop,
+  renderRefPop,
+  updateRefPop,
+  pickRefItem,
+  bindRefAutocomplete,
+  addRefmodFromSelect,
+  _normalizeRefmodItems,
+  setGlobalRefmodStrength,
+  renderRefmodLists,
+  deleteSelectedRefmod,
+  deleteRefmodByName,
+  renderRefmodModalExisting,
+  openRefmodModal,
+  renderRefmodDraftList,
+  submitBuildRefmod,
+  resolveSwapExtraRoles,
+  renderSwapAiInputsSummary,
+  syncSwapExtraRole,
+  renderSwapExtras,
+  renderSwapExtraList,
+  buildSwapTemplateText,
+});

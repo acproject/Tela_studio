@@ -206,7 +206,7 @@ def scan_python(path, text, found):
             candidates.extend(kw.value for kw in node.keywords if kw.arg in FIELDS)
         elif isinstance(node, ast.Dict):
             fields = FIELDS
-            if path.endswith("/model_registry.py") or any(
+            if path.endswith(("/model_registry.py", "/catalog/definitions.py")) or any(
                 isinstance(key, ast.Constant) and key.value == "builtin" for key in node.keys
             ):
                 fields = fields | CATALOG_FIELDS

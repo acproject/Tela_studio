@@ -65,6 +65,7 @@ REQUIRED_CORE_FILES: frozenset[str] = frozenset({
     "run_tela.py",
     "studio/__init__.py",
     "studio/app.py",
+    "studio/fast_hf_downloader.py",
     "studio/h3_prompt_skill.py",
     "studio/skills/h3-prompt-writing/SKILL.md",
     "studio/skills/h3-prompt-writing/references/base-en.txt",
@@ -75,7 +76,11 @@ REQUIRED_CORE_FILES: frozenset[str] = frozenset({
     "studio/task_queue.py",
     "studio/mcp_server.py",
     "studio/bootstrap.ps1",
+    "studio/services/auto_shutdown.py",
+    "studio/services/completion_notify.py",
     "studio/static/index.html",
+    "studio/static/favicon.svg",
+    "studio/static/video_done.wav",
     "studio/static/i18n.js",
     "studio/static/i18n.css",
     "studio/static/locales/zh-CN.json",
@@ -98,6 +103,7 @@ FORBIDDEN_TOP_FILES: frozenset[str] = frozenset({
     "studio_recipes.json",
     "studio_prompts.json",
     "studio_task_history.json",
+    "studio_gallery_stars.json",
 })
 
 EXCLUDED_SUFFIXES: frozenset[str] = frozenset({
@@ -941,6 +947,28 @@ def mark_last_result_seen(root_dir: Path) -> None:
         _write_last_result(root_dir, data)
 
 
+def _prune_empty_update_dirs(root_dir: Path) -> None:
+    """Remove empty subdirectories strictly under whitelisted update dirs (studio/, docs/)."""
+    root_resolved = root_dir.resolve()
+    for prefix in ALLOWED_DIR_PREFIXES:
+        base = root_dir / prefix.rstrip("/")
+        if not base.is_dir():
+            continue
+        base_resolved = base.resolve()
+        for dirpath, _dirnames, _filenames in os.walk(base, topdown=False):
+            cur = Path(dirpath)
+            cur_resolved = cur.resolve()
+            if cur_resolved == base_resolved:
+                continue
+            if not cur_resolved.is_relative_to(root_resolved):
+                continue
+            try:
+                if not any(cur.iterdir()):
+                    cur.rmdir()
+            except OSError:
+                pass
+
+
 def _restore_from_backup(root_dir: Path, backup_zip: Path, newly_created: list[Path]) -> None:
     for fp in newly_created:
         try:
@@ -949,6 +977,7 @@ def _restore_from_backup(root_dir: Path, backup_zip: Path, newly_created: list[P
         except OSError:
             pass
     if not backup_zip.is_file():
+        _prune_empty_update_dirs(root_dir)
         return
     root_resolved = root_dir.resolve()
     with zipfile.ZipFile(backup_zip, "r") as zf:
@@ -966,6 +995,7 @@ def _restore_from_backup(root_dir: Path, backup_zip: Path, newly_created: list[P
             with zf.open(member, "r") as src, open(tmp, "wb") as out:
                 shutil.copyfileobj(src, out)
             os.replace(tmp, dst)
+    _prune_empty_update_dirs(root_dir)
 
 
 def _clear_pycache(root_dir: Path) -> None:
@@ -1042,8 +1072,10 @@ def apply_pending_update(
         pending_file.unlink(missing_ok=True)
         return {"ok": False, "error": "更新暂存目录为空，已取消应用。"}
 
+    existing_whitelisted = {rel for _, rel in collect_installed_whitelisted_files(root_dir)}
     root_resolved = root_dir.resolve()
     newly_created: list[Path] = []
+    removed_rels: list[str] = []
 
     try:
         for src_fp, rel in staged_files:
@@ -1057,6 +1089,19 @@ def apply_pending_update(
             os.replace(tmp_fp, dst_fp)
             if not existed:
                 newly_created.append(dst_fp)
+
+        staged_rels = {rel for _, rel in staged_files}
+        stale_rels = sorted(existing_whitelisted - staged_rels)
+        for rel in stale_rels:
+            if not is_allowed_update_relpath(rel):
+                continue
+            stale_fp = (root_dir / rel).resolve()
+            if not stale_fp.is_relative_to(root_resolved):
+                raise ValueError(f"目标路径越界：{rel}")
+            if stale_fp.is_file():
+                stale_fp.unlink()
+                removed_rels.append(rel)
+        _prune_empty_update_dirs(root_dir)
     except Exception as exc:
         _restore_from_backup(root_dir, backup_zip, newly_created)
         pending_file.unlink(missing_ok=True)
@@ -1075,6 +1120,7 @@ def apply_pending_update(
         return res
 
     _clear_pycache(root_dir)
+    _prune_empty_update_dirs(root_dir)
 
     pip_ok = True
     if req_changed and not skip_pip:
@@ -1091,6 +1137,7 @@ def apply_pending_update(
         "from_version": from_ver,
         "to_version": to_ver,
         "file_count": len(staged_files),
+        "removed_count": len(removed_rels),
         "requirements_changed": req_changed,
         "pip_ok": pip_ok,
         "applied_at": datetime.datetime.now().isoformat(timespec="seconds"),
@@ -1115,7 +1162,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.apply:
         res = apply_pending_update(args.root.resolve(), skip_pip=args.skip_pip)
         if res.get("ok"):
-            print(f"[Tela Updater] Applied {res.get('action')}: v{res.get('from_version')} -> v{res.get('to_version')} ({res.get('file_count')} files)")
+            removed = int(res.get("removed_count") or 0)
+            removed_note = f", pruned {removed} stale" if removed else ""
+            print(f"[Tela Updater] Applied {res.get('action')}: v{res.get('from_version')} -> v{res.get('to_version')} ({res.get('file_count')} files{removed_note})")
             return 0
         print(f"[Tela Updater] Failed: {res.get('error')}", file=sys.stderr)
         return 1

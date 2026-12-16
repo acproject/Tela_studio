@@ -1,0 +1,13 @@
+[
+  "js/core/store-schema.js",
+  "js/core/binding-actions.js",
+  "js/core/api-stream.js",
+  "js/modals/system-modals.js",
+  "js/components/shared-panels.js",
+  "js/components/media-prompt.js",
+  "js/workspaces/image-upscale.js",
+  "js/workspaces/video-swap.js",
+  "js/components/stage-gallery.js",
+  "js/workspaces/preflight-queue.js",
+  "js/main.js"
+]
