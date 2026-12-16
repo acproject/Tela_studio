@@ -249,8 +249,8 @@ MODEL_DOWNLOAD_SOURCE_LABELS: dict[str, str] = {
 
 
 def _normalize_model_download_source(raw: Any) -> str:
-    val = str(raw or "auto").strip().lower()
-    return val if val in MODEL_DOWNLOAD_SOURCES else "auto"
+    val = str(raw or "modelscope").strip().lower()
+    return val if val in MODEL_DOWNLOAD_SOURCES else "modelscope"
 
 
 def _resolve_comfy_models_dir(raw_path: str) -> Path:
@@ -327,7 +327,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "llm_auto_analyze": True,
     "auto_check_update": True,
     "update_mirror": "",
-    "model_download_source": "auto",  # auto | hf_mirror | huggingface | modelscope
+    "model_download_source": "modelscope",  # modelscope | auto | hf_mirror | huggingface
     "skipped_update_version": "",
     "mcp_lan_enabled": False,
     "mcp_lan_port": DEFAULT_MCP_PORT,

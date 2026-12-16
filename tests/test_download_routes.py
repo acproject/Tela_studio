@@ -23,7 +23,7 @@ class DownloadSourceRoutingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             cfg_path = Path(tmp) / "studio_config.json"
             with patch.object(tela, "CONFIG_FILE", cfg_path):
-                self.assertEqual(tela.load_config()["model_download_source"], "auto")
+                self.assertEqual(tela.load_config()["model_download_source"], "modelscope")
 
                 res = tela.api_save_settings(tela.SettingsReq(model_download_source="huggingface"))
                 self.assertTrue(res["ok"])
@@ -36,9 +36,9 @@ class DownloadSourceRoutingTests(unittest.TestCase):
                     tela.api_save_settings(tela.SettingsReq(model_download_source="invalid_route"))
                 self.assertEqual(ctx.exception.status_code, 400)
 
-                # Invalid value on disk safely normalizes back to auto
+                # Invalid value on disk safely normalizes back to the ModelScope default
                 cfg_path.write_text(json.dumps({"model_download_source": "bogus"}), encoding="utf-8")
-                self.assertEqual(tela.load_config()["model_download_source"], "auto")
+                self.assertEqual(tela.load_config()["model_download_source"], "modelscope")
 
     def _run_route_case(self, route: str, target: dict, succeed_on_endpoint: str | None = None):
         calls: list[tuple[list[str], dict | None]] = []

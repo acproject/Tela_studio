@@ -41,7 +41,7 @@ export const MODEL_DOWNLOAD_SOURCE_NAMES = {
   auto: '自动智能',
   hf_mirror: 'HF-Mirror 国内镜像',
   huggingface: 'HuggingFace 官方直连',
-  modelscope: 'ModelScope 魔搭直连'
+  modelscope: 'ModelScope 魔搭直连（默认）'
 };
 export const WORKSPACE_PREFS_KEY = 'tela.ui.workspace_prefs.v1';
 

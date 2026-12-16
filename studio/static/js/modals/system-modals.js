@@ -379,7 +379,7 @@ export function renderModelManager() {
     `<button class="pill" onclick="document.getElementById('mgrDirInput').value='${esc(d.default_dir.replace(/\\/g,'\\\\'))}'">${esc(d.drive)} 剩余 ${d.free_gb}G</button>`
   ).join('');
   renderExtraModelDirs();
-  syncModelDownloadSourceSelects(store.appStatus?.config?.model_download_source || 'auto');
+  syncModelDownloadSourceSelects(store.appStatus?.config?.model_download_source || 'modelscope');
 
   const download = store.modelDownloadTask || store.appStatus?.task;
   renderDownloadSummary(download);
@@ -675,8 +675,8 @@ export async function runStorageDedup(scope = 'uploads') {
 export const runStorageDeduplicate = runStorageDedup;
 
 export function normalizeModelDownloadSource(rawVal) {
-  const v = String(rawVal || 'auto').trim().toLowerCase();
-  return Object.prototype.hasOwnProperty.call(MODEL_DOWNLOAD_SOURCE_NAMES, v) ? v : 'auto';
+  const v = String(rawVal || 'modelscope').trim().toLowerCase();
+  return Object.prototype.hasOwnProperty.call(MODEL_DOWNLOAD_SOURCE_NAMES, v) ? v : 'modelscope';
 }
 
 export function syncModelDownloadSourceSelects(rawVal) {
@@ -689,7 +689,7 @@ export function syncModelDownloadSourceSelects(rawVal) {
 
 export async function onModelDownloadSourceChange(rawVal) {
   const clean = normalizeModelDownloadSource(rawVal);
-  const prev = normalizeModelDownloadSource(store.appStatus?.config?.model_download_source || 'auto');
+  const prev = normalizeModelDownloadSource(store.appStatus?.config?.model_download_source || 'modelscope');
   syncModelDownloadSourceSelects(clean);
   try {
     const res = await callApiJson('/api/settings', {
@@ -708,7 +708,7 @@ export async function downloadSelectedBundle() {
   const path = document.getElementById('mgrDirInput').value.trim() || store.appStatus?.config?.models_dir || '';
   if (!path) return toast('请先填写或选择模型存放目录');
   const dlSource = normalizeModelDownloadSource(
-    document.getElementById('mgrDownloadSource')?.value || store.appStatus?.config?.model_download_source || 'auto'
+    document.getElementById('mgrDownloadSource')?.value || store.appStatus?.config?.model_download_source || 'modelscope'
   );
   try {
     const res = await callApiJson('/api/download-bundle', {
@@ -727,7 +727,7 @@ export const downloadSelectedBundles = downloadSelectedBundle;
 
 export async function downloadSingleModel(id) {
   const dlSource = normalizeModelDownloadSource(
-    document.getElementById('mgrDownloadSource')?.value || store.appStatus?.config?.model_download_source || 'auto'
+    document.getElementById('mgrDownloadSource')?.value || store.appStatus?.config?.model_download_source || 'modelscope'
   );
   try {
     const res = await callApiJson('/api/download-models', {
@@ -890,7 +890,7 @@ export function captureSettingsSnapshot() {
   return JSON.stringify({
     models_dir: String(g('cfgModelsDir')?.value || '').trim(),
     comfyui_fallback: g('cfgComfyFallback')?.checked !== false,
-    download_source: normalizeModelDownloadSource(g('cfgDownloadSource')?.value || 'auto'),
+    download_source: normalizeModelDownloadSource(g('cfgDownloadSource')?.value || 'modelscope'),
     gpu_device: String(g('cfgGpuSel')?.value || '0'),
     vram_policy: String(g('cfgVramPolicy')?.value || 'auto'),
     vram_budget_mode: String(typeof store.cfgVramBudgetMode !== 'undefined' ? store.cfgVramBudgetMode : 'recommended'),
@@ -923,7 +923,7 @@ export function fillSettingsModal() {
   if (glEl) glEl.value = String(c.gpu_limit || 0);
   const cfEl = document.getElementById('cfgComfyFallback');
   if (cfEl) cfEl.checked = c.comfyui_fallback !== false;
-  syncModelDownloadSourceSelects(c.model_download_source || 'auto');
+  syncModelDownloadSourceSelects(c.model_download_source || 'modelscope');
   renderExtraModelDirs();
   const ffSt = document.getElementById('cfgFfmpegStatus');
   if (ffSt) {
@@ -1145,7 +1145,7 @@ export async function saveSettings(opts = {}) {
       llm_auto_analyze: document.getElementById('cfgLlmAuto').checked,
       auto_check_update: document.getElementById('cfgAutoCheckUpdate')?.checked !== false,
       update_mirror: (document.getElementById('cfgUpdateMirror')?.value || '').trim(),
-      model_download_source: normalizeModelDownloadSource(document.getElementById('cfgDownloadSource')?.value || 'auto')
+      model_download_source: normalizeModelDownloadSource(document.getElementById('cfgDownloadSource')?.value || 'modelscope')
     };
     if (Number.isInteger(mcpPortRaw) && mcpPortRaw >= 1024 && mcpPortRaw <= 65535) {
       payload.mcp_lan_port = mcpPortRaw;

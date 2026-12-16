@@ -688,7 +688,7 @@ def _worker_fix_all_env() -> dict[str, Any]:
 # ==============================================================================
 # Smart Dual-Source Model Downloader + Header Completeness Verification
 # ==============================================================================
-def _ensure_download_sdks(download_source: str = "auto") -> None:
+def _ensure_download_sdks(download_source: str = "modelscope") -> None:
     route = _normalize_model_download_source(download_source)
     required: list[tuple[str, str]] = []
     if route in ("auto", "modelscope"):
@@ -735,7 +735,7 @@ def _worker_download_models(
     model_ids: list[str],
     models_dir: Path,
     gpu_cc: int = 0,
-    download_source: str = "auto",
+    download_source: str = "modelscope",
 ) -> dict[str, Any]:
     route = _normalize_model_download_source(download_source)
     route_label = MODEL_DOWNLOAD_SOURCE_LABELS[route]
@@ -840,7 +840,7 @@ def _worker_download_models(
                 tasks.set_download_item(item["id"], state="failed")
                 raise RuntimeError(
                     f"当前下载路由（{route_label}）不支持该模型（未提供魔搭源）：{item['name']} ({item['filename']})。"
-                    "请手动切换其他源或「自动智能 (auto)」路由后重试。"
+                    "请切换到「自动智能 (auto)」（魔搭失败后走 HF-Mirror/HF 兜底）或其他源后重试。"
                 )
 
         if not downloaded_ok and hf_endpoints:
