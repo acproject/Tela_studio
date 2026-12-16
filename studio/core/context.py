@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import re
+import shutil
 import sys
 from typing import Any
 
@@ -126,12 +127,60 @@ class StudioContext:
             (self.OUTPUT_DIR / sub).mkdir(parents=True, exist_ok=True)
 
 
-DEFAULT_CONTEXT = StudioContext.from_studio_dir()
+def _find_tela_executable(root_dir: Path | None = None, bin_dir: Path | None = None) -> Path:
+    base = StudioContext.from_studio_dir()
+    bin_dir = bin_dir or base.BIN_DIR
+    exe_name = "tela.exe" if os.name == "nt" else "tela"
+    explicit = os.environ.get("TELA_BIN") or os.environ.get("TELA_EXE")
+    if explicit:
+        return Path(os.path.expandvars(explicit)).expanduser().resolve()
+    candidates = [bin_dir / exe_name]
+    if os.environ.get("TELA_ROOT"):
+        candidates.insert(0, Path(os.environ["TELA_ROOT"]).expanduser() / "bin" / exe_name)
+    found = shutil.which("tela")
+    if found:
+        candidates.append(Path(found))
+    if os.name != "nt":
+        candidates.extend([
+            Path.home() / ".local" / "bin" / exe_name,
+            *sorted(
+                (Path.home() / "workspace" / "cpp_projects" / "tela" / "build").glob(f"*/{exe_name}"),
+                key=lambda p: p.stat().st_mtime_ns if p.exists() else 0,
+                reverse=True,
+            ),
+        ])
+    return next((c for c in candidates if c.is_file()), candidates[0])
+
+
+def _build_runtime_context() -> StudioContext:
+    base = StudioContext.from_studio_dir()
+    # Each GPU worker gets isolated state/history/output; model weights stay shared.
+    state_dir = Path(os.environ.get("TELA_STUDIO_STATE_DIR", str(base.ROOT_DIR))).expanduser().resolve()
+    output_dir = Path(os.environ.get("TELA_STUDIO_OUTPUT_DIR", str(state_dir / "outputs"))).expanduser().resolve()
+    state_dir.mkdir(parents=True, exist_ok=True)
+    return StudioContext(
+        STUDIO_DIR=base.STUDIO_DIR,
+        ROOT_DIR=base.ROOT_DIR,
+        BIN_DIR=base.BIN_DIR,
+        TELA_EXE=_find_tela_executable(base.ROOT_DIR, base.BIN_DIR),
+        OUTPUT_DIR=output_dir,
+        UPLOAD_DIR=output_dir / "uploads",
+        CONFIG_FILE=state_dir / "studio_config.json",
+        RECIPES_FILE=state_dir / "studio_recipes.json",
+        PROMPTS_FILE=state_dir / "studio_prompts.json",
+        TASK_HISTORY_FILE=state_dir / "studio_task_history.json",
+        DEBUG_LOG_FILE=output_dir / "latest_debug.log",
+    )
+
+
+DEFAULT_CONTEXT = _build_runtime_context()
+STUDIO_STATE_DIR = DEFAULT_CONTEXT.CONFIG_FILE.parent
 
 _UVICORN_SERVER: Any = None
 _EXIT_CODE_OVERRIDE: int = 0
 
 STUDIO_DIR = DEFAULT_CONTEXT.STUDIO_DIR
+STUDIO_STATE_DIR = DEFAULT_CONTEXT.CONFIG_FILE.parent
 ROOT_DIR = DEFAULT_CONTEXT.ROOT_DIR
 BIN_DIR = DEFAULT_CONTEXT.BIN_DIR
 TELA_EXE = DEFAULT_CONTEXT.TELA_EXE
@@ -170,6 +219,7 @@ __all__ = [
     "ROOT_DIR",
     "RUNTIME_SINGLETONS",
     "STUDIO_DIR",
+    "STUDIO_STATE_DIR",
     "STUDIO_VERSION",
     "StudioContext",
     "TASK_HISTORY_FILE",

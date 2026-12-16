@@ -318,8 +318,9 @@ class ModelRegistryV0520Tests(unittest.TestCase):
             )
             picked_any, _ = studio_app.resolve_auto_checkpoint_and_lora(**common)
             picked_pruned, _ = studio_app.resolve_auto_checkpoint_and_lora(**common, require_pruned_adaln=True)
+            # v0.5.21+ scanner ordering already prefers pruned/self-contained DiTs.
+            self.assertEqual(picked_any, pruned.name)
             self.assertEqual(picked_pruned, pruned.name)
-            self.assertNotEqual(picked_any, picked_pruned)
 
     def test_unpriced_adaln_and_peft_default_lora_compatibility(self):
         with tempfile.TemporaryDirectory() as tmp:

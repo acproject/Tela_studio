@@ -257,13 +257,28 @@ def find_tool(name: str, *, refresh_path: bool = True) -> str:
     local_bin = bin_dir / exe_name
     if local_bin.is_file():
         return str(local_bin)
-    found = shutil_mod.which(name)
-    if found:
-        return found
+    candidates = [shutil_mod.which(name)] if shutil_mod.which(name) else []
+    if os_mod.name != "nt":
+        # /usr/local/bin may contain a dynamically linked build missing older libx264.
+        candidates.extend(str(p) for p in (Path("/usr/bin") / exe_name, Path("/bin") / exe_name))
+    for found in candidates:
+        if found and Path(found).is_file():
+            if os_mod.name == "nt" or _tool_runs(found, "-version"):
+                return found
     if refresh_path:
         refresh_fn()
-        return shutil_mod.which(name) or ""
+        found = shutil_mod.which(name) or ""
+        if found and (os_mod.name == "nt" or _tool_runs(found, "-version")):
+            return found
     return ""
+
+
+def _tool_runs(path: str, version_arg: str = "-version") -> bool:
+    try:
+        proc = subprocess.run([path, version_arg], capture_output=True, timeout=5)
+        return proc.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def discover_nvidia_cuda_bin_dirs() -> list[Path]:
@@ -965,9 +980,10 @@ def _is_gpu_cc_supported(
 ) -> bool:
     if cc <= 0 or cc >= 86:
         return True
-    if cc >= 75:
-        if isinstance(tela_caps, dict) and "turing_sm75" in tela_caps:
+    if cc >= 70:
+        if isinstance(tela_caps, dict) and "turing_sm75" in tela_caps and cc >= 75:
             return bool(tela_caps["turing_sm75"])
+        # sm70 support requires a self-compiled Volta build; the UI explains this.
         return app_attr("tela_version_at_least", tela_version_at_least)(tela_version, (0, 5, 20))
     return False
 
@@ -1169,6 +1185,7 @@ def run_tela_doctor(models_dir: str = "", device: int | None = None) -> dict[str
     tela_ver = app_attr("get_tela_version", get_tela_version)()
     info: dict[str, Any] = {
         "tela_exists": tela_exe.is_file(),
+        "tela_path": str(tela_exe),
         "tela_version": tela_ver,
         "tela_caps": app_attr("compute_tela_capabilities", compute_tela_capabilities)(tela_ver, probe_cli=True),
         "abi_version": 0,

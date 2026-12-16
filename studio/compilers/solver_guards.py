@@ -838,8 +838,9 @@ def _validate_l0_l2_l3_common(
 
     # L0: GPU architecture & hardware quant gates
     turing_ok = cc_supported_fn(75, tela_version=tela_version, tela_caps=tela_caps)
+    volta_ok = cc_supported_fn(70, tela_version=tela_version, tela_caps=tela_caps)
     if gpu_cc > 0 and not cc_supported_fn(gpu_cc, tela_version=tela_version, tela_caps=tela_caps):
-        min_sm = "75" if turing_ok else "86"
+        min_sm = "70" if volta_ok else ("75" if turing_ok else "86")
         _add_conflict(
             conflicts,
             cid="gpu_unsupported",
@@ -849,7 +850,20 @@ def _validate_l0_l2_l3_common(
             message=(
                 f"当前显卡架构 sm_{gpu_cc} 不受当前 Tela 内核支持"
                 f"（{'升级 tela v0.5.20+ 并使用含 sm_75 编译版可支持 Turing；' if 75 <= gpu_cc < 86 and not turing_ok else ''}"
+                f"{'升级 tela v0.5.20+ 并使用含 sm_70 编译版可支持 Volta；' if 70 <= gpu_cc < 75 and not volta_ok else ''}"
                 f"需 sm_{min_sm}+）。"
+            ),
+        )
+    elif 70 <= gpu_cc < 75:
+        _add_conflict(
+            conflicts,
+            cid="gpu_volta_sm70_advisory",
+            layer="L0",
+            severity="warn",
+            hard=False,
+            message=(
+                f"当前显卡为 Volta 架构 (sm_{gpu_cc})：需使用 tela v0.5.20+ 且包含 sm_70 的自编译构建；"
+                "官方预编译包和 NVFP4/FP8 等新特性不适用于 V100。"
             ),
         )
     elif 75 <= gpu_cc < 86:

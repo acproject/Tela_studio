@@ -247,7 +247,9 @@ def scan_models_directory(
                         if not ch["valid"]:
                             continue
                     elif item["category"] == "diffusion_models":
-                        h = inspect_safetensors_header(p, gpu_cc=gpu_cc, allow_unpruned_adaln=unpruned_ok)
+                        h = inspect_safetensors_header(
+                            p, gpu_cc=gpu_cc, allow_unpruned_adaln=unpruned_ok, tela_version=tela_version
+                        )
                         if not h["is_tela_compatible"]:
                             continue
                     elif item["category"] == "text_encoders":
@@ -324,7 +326,9 @@ def scan_models_directory(
                     if folder_rel.lower() in seen_dit_keys:
                         continue
                     rel_name = folder_rel if key_name in seen_dit else rel_sub
-                h = inspect_safetensors_header(p, gpu_cc=gpu_cc, allow_unpruned_adaln=unpruned_ok)
+                h = inspect_safetensors_header(
+                    p, gpu_cc=gpu_cc, allow_unpruned_adaln=unpruned_ok, tela_version=tela_version
+                )
                 if not h.get("is_h3_family", False):
                     continue
                 if is_flat and not h.get("is_tela_compatible", False) and st_size <= 8 * 1024**3:

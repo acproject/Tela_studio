@@ -60,7 +60,7 @@ from studio.core import *  # noqa: F403
 from studio.core import context as _core_context
 from studio.core.context import (
     _EXIT_CODE_OVERRIDE, _SEG_TMP_RE, _UVICORN_SERVER,
-    _configure_utf8_stdio, _decode_text_bytes, _read_text_utf8_or_gbk,
+    _configure_utf8_stdio, _decode_text_bytes, _find_tela_executable, _read_text_utf8_or_gbk,
     register_runtime_singletons,
 )
 from studio.core.config_store import (
@@ -146,14 +146,20 @@ app.include_router(system_ops_router)
 # ==============================================================================
 # Standalone Window Launcher & Entrypoint
 # ==============================================================================
+def _can_bind_listen_port(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind(("127.0.0.1", port))
+            return True
+        except OSError:
+            return False
+
+
 def _find_free_port(preferred: int = 17860) -> int:
     for port in range(preferred, preferred + 30):
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            try:
-                s.bind(("127.0.0.1", port))
-                return port
-            except OSError:
-                continue
+        if _can_bind_listen_port(port):
+            return port
     return preferred
 
 
@@ -165,12 +171,8 @@ def _resolve_listen_port() -> int:
             # During supervised restart, wait briefly for the previous worker socket to close
             deadline = time.monotonic() + 3.5
             while time.monotonic() < deadline:
-                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-                    try:
-                        s.bind(("127.0.0.1", pinned))
-                        return pinned
-                    except OSError:
-                        pass
+                if _can_bind_listen_port(pinned):
+                    return pinned
                 time.sleep(0.15)
             return _find_free_port(pinned)
     return _find_free_port(17860)

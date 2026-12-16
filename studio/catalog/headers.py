@@ -126,7 +126,11 @@ def inspect_h3_lora_header(file_path: Path) -> dict[str, Any]:
         return res
     res["is_h3_family"] = True
 
-    bad_keys = [k for k in keys if not k.endswith(LEGAL_TELA_LORA_SUFFIXES)]
+    bad_keys = [
+        k for k in keys
+        if not k.endswith(LEGAL_TELA_LORA_SUFFIXES)
+        and not re.search(r"\.(?:lora_A|lora_B|lora_down|lora_up|lora_mid)\.[^.]+\.weight$", k)
+    ]
     if bad_keys:
         res["reason"] = f"含非标准 LoRA 权重层 ({bad_keys[0]})，属 ComfyUI 专属 Patch，Tela 暂不支持"
         return res
@@ -148,6 +152,7 @@ def inspect_safetensors_header(
     gpu_cc: int = 0,
     *,
     allow_unpruned_adaln: bool = False,
+    tela_version: str = "",
 ) -> dict[str, Any]:
     """Reads safetensors JSON header (<2ms) to check completeness, format, and Tela compatibility."""
     info: dict[str, Any] = {
@@ -176,6 +181,7 @@ def inspect_safetensors_header(
 
     has_adaln_table = any(("adaln_t_table" in k or "time_embedder.table" in k) for k in keys)
     has_time_embedder = any(("time_embedder." in k and "time_embedder.table" not in k) for k in keys)
+    can_synthesize_adaln = "time_embedder.proj_in.weight" in keys
     has_nvfp4_scales = any("weight_scale_2" in k for k in keys[:150])
     has_int4_qweight = any(("q_weight" in k or "qweight" in k) for k in keys[:150])
     has_audio_proj = any("audio_proj" in k or "audio_out" in k for k in keys)
@@ -209,7 +215,11 @@ def inspect_safetensors_header(
 
     if has_time_embedder and not has_adaln_table and precision not in ("int4", "nvfp4"):
         info["is_unpruned_adaln"] = True
-        if not allow_unpruned_adaln:
+        # tela 0.5.20 can synthesize adaln for checkpoints carrying proj_in; 0.5.21+
+        # additionally supports truly unpruned checkpoints and host refiner mode.
+        parsed_ver = _parse_ver_tuple(tela_version)
+        synth_ok = can_synthesize_adaln and parsed_ver is not None and parsed_ver >= (0, 5, 20)
+        if not allow_unpruned_adaln and not synth_ok:
             info["reason"] = "未剪枝原版（缺 adaln_t_table），需升级 tela v0.5.21+ 或使用带 pruned / int4 / nvfp4 的权重"
             return info
 

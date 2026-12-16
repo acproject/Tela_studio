@@ -655,6 +655,12 @@ def _worker_fix_ffmpeg(force_upgrade: bool = False) -> dict[str, Any]:
                 except OSError:
                     pass
 
+    if os_mod.name != "nt":
+        raise RuntimeError(
+            "未找到可用的完整 FFmpeg/ffprobe。请通过系统包管理器安装含 libx264/libx265 的版本"
+            "（Ubuntu/Debian: sudo apt install ffmpeg），并确认其所在目录在 PATH 中。"
+        )
+
     if tasks is not None:
         tasks.log("尝试调用 winget 兜底安装 FFmpeg ...")
     rc = tasks.run_cmd([

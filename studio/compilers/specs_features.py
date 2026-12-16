@@ -49,6 +49,7 @@ def resolve_auto_checkpoint_and_lora(
     extra_roots: list[Path] | None = None,
     tela_version: str = "",
     allow_same_family_role_map: bool = False,
+    require_pruned_adaln: bool = False,
 ) -> tuple[str, str]:
     """Resolves 'auto' checkpoint/LoRA while 100% respecting any explicit user selection."""
     scan = app_attr("scan_models_directory", scan_models_directory)(
@@ -62,6 +63,8 @@ def resolve_auto_checkpoint_and_lora(
 
     def _pick_dit(role: str) -> str:
         cands = [d for d in dits if d["role"] == role]
+        if require_pruned_adaln:
+            cands = [d for d in cands if not d.get("is_unpruned")]
         if prefer_precision:
             p_hit = next((d["filename"] for d in cands if d.get("precision") == prefer_precision), "")
             if p_hit:
@@ -90,7 +93,11 @@ def resolve_auto_checkpoint_and_lora(
                 "ref2va": "minimax-h3-ref2va-nvfp4.safetensors" if gpu_cc >= 120 else "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
                 "remake_swap": "viggle_remake_swap_pruned_int8_convrot.safetensors",
                 "remake_edit": "viggle_remake_edit_pruned_int8_convrot.safetensors",
-                "image": "minimax-h3-image-nvfp4.safetensors" if gpu_cc >= 120 else "minimax-h3-image-int4.safetensors",
+                "image": (
+                    "minimax-h3-image-nvfp4.safetensors" if gpu_cc >= 120
+                    else "minimax_h3_image_pruned_int8_convrot.safetensors" if 0 < gpu_cc < 86
+                    else "minimax-h3-image-int4.safetensors"
+                ),
             }
             final_ckpt = fallback_map.get(prefer_role, fallback_map["fl2va"])
         elif prefer_role in ("remake_swap", "remake_edit"):

@@ -515,6 +515,7 @@ def compile_video_plan(
         extra_roots=extra_roots,
         tela_version=tela_ver,
         allow_same_family_role_map=(submode == "shots" and follow_first),
+        require_pruned_adaln=not tela_version_at_least(tela_ver, (0, 5, 21)) and (has_dwd or has_cn_vid),
     )
     vid_extra_loras = _normalize_extra_loras(
         getattr(req, "extra_loras", None),
@@ -1681,6 +1682,7 @@ def compile_swap_plan(
         allow_missing_for_preview=is_preview,
         extra_roots=extra_roots,
         tela_version=tela_ver,
+        require_pruned_adaln=not tela_version_at_least(tela_ver, (0, 5, 21)) and bool(has_cn_swap and not is_remake),
     )
 
     scan_fn = app_attr("scan_models_directory", scan_models_directory)

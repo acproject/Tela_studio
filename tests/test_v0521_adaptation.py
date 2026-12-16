@@ -1,8 +1,10 @@
 import json
+import os
 import struct
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from studio import app as studio_app
@@ -872,7 +874,10 @@ class WindowsStagingAndEndpointV0521Tests(unittest.TestCase):
                 "--extend", f"{ext_f}:39:at=-22:no-audio:soft",
                 "--from", str(from_f),
             ]
-            with patch.object(studio_app.os, "name", "nt"):
+            # Patch the app's OS facade, not the global os module: on POSIX a global
+            # os.name="nt" also makes pathlib instantiate WindowsPath.
+            fake_os = SimpleNamespace(name="nt", link=os.link, environ=os.environ)
+            with patch.object(studio_app, "os", fake_os):
                 staged_cmd, temp_files = studio_app._stage_tela_cmd_for_windows(cmd)
             try:
                 dub_arg = staged_cmd[staged_cmd.index("--dub") + 1]

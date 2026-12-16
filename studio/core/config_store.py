@@ -353,6 +353,23 @@ def load_config() -> dict[str, Any]:
         "mcp_lan_port": default_mcp_port,
     }
     with io_lock:
+        if not cfg_file.is_file():
+            state_dir = app_attr("STUDIO_STATE_DIR", cfg_file.parent)
+            root_dir = app_attr("ROOT_DIR", DEFAULT_CONTEXT.ROOT_DIR)
+            if state_dir != root_dir:
+                # GPU workers inherit model/render defaults, never secrets or LAN services.
+                inherited = Path(root_dir) / "studio_config.json"
+                if inherited.is_file():
+                    try:
+                        saved = json.loads(read_text_fn(inherited))
+                        if isinstance(saved, dict):
+                            for key, value in saved.items():
+                                if not any(token in key for token in ("api_key", "token", "mcp_lan")):
+                                    cfg[key] = value
+                            cfg["onboarding_done"] = True
+                            cfg["gpu_device"] = 0
+                    except Exception:
+                        pass
         if cfg_file.is_file():
             try:
                 saved = json.loads(read_text_fn(cfg_file))
@@ -363,7 +380,7 @@ def load_config() -> dict[str, Any]:
             except Exception:
                 pass
     cfg["user_ui_mode"] = "pro" if str(cfg.get("user_ui_mode") or "").strip().lower() == "pro" else "beginner"
-    cfg["gpu_device"] = max(0, _safe_int(cfg.get("gpu_device"), 0))
+    cfg["gpu_device"] = max(0, _safe_int(os_mod.environ.get("TELA_GPU", cfg.get("gpu_device")), 0))
     cfg["vram_policy"] = _normalize_vram_policy(cfg.get("vram_policy"))
     cfg["vram_budget_mode"] = _normalize_vram_budget_mode(cfg.get("vram_budget_mode"))
     cfg["vram_budget_custom_gb"] = max(0.0, round(_safe_float(cfg.get("vram_budget_custom_gb"), 0.0), 1))
@@ -406,6 +423,14 @@ def _tela_runtime_env(cfg: dict[str, Any]) -> dict[str, str]:
         env["TELA_MODELS"] = short_fn(models_dir_env) or models_dir_env
     if not bool(cfg.get("comfyui_fallback", True)):
         env["COMFYUI_MODELS"] = "off"
+    if os.name != "nt":
+        find_tool_fn = app_attr("find_tool", None)
+        if find_tool_fn is None:
+            from studio.core.hardware_doctor import find_tool as find_tool_fn
+        for name, env_key in (("ffmpeg", "TELA_FFMPEG"), ("ffprobe", "TELA_FFPROBE")):
+            found = find_tool_fn(name)
+            if found:
+                env[env_key] = found
     return env
 
 
