@@ -19,9 +19,11 @@ import {
   startHwWatch,
   getThemePref,
   syncThemeControls,
+  refreshResolutionLabels,
 } from './core/binding-actions.js';
 import { bindTermScrollListener } from './core/api-stream.js';
 import { initModalHost, checkStudioUpdate } from './modals/system-modals.js';
+import { syncOfficialAndIntegrityUi } from './modals/anti-resale.js';
 import {
   mountStage,
   setMode,
@@ -34,6 +36,8 @@ import {
   loadPromptBank,
   bindRefAutocomplete,
   bindDropZones,
+  initDialogueHighlight,
+  initLightboxControls,
 } from './components/media-prompt.js';
 import {
   syncImgField,
@@ -79,9 +83,12 @@ export async function bootStudioApp() {
   syncImgField('aspect', '9:16');
   syncSwapField('aspect', 'auto');
   syncUpscaleField('upscaler', state.upscale.upscaler);
-  ['bVidPrompt', 'pVidPrompt', 'bSwapEditPrompt', 'pSwapCustomPrompt', 'bImgPrompt', 'pImgPrompt', 'promptExpandTextarea'].forEach(id => {
+  ['bVidPrompt', 'pVidPrompt', 'bSwapEditPrompt', 'pSwapCustomPrompt', 'bSwapSceneNote', 'pSwapSceneNote', 'bImgPrompt', 'pImgPrompt', 'promptExpandTextarea'].forEach(id => {
     bindRefAutocomplete(document.getElementById(id));
   });
+  refreshResolutionLabels();
+  initDialogueHighlight();
+  initLightboxControls();
   bindDropZones();
   setShotsMode('frames', { silent: true });
   mountStage();
@@ -90,6 +97,7 @@ export async function bootStudioApp() {
   setTask(store.task);
   if (store.mode === 'pro') renderProRail();
   await Promise.all([loadStatus(), loadRecipes(), loadPromptBank(), loadGallery()]);
+  syncOfficialAndIntegrityUi(store.appStatus);
   restoreWorkspacePrefs();
   syncAllSearchSelects();
   store._workspacePrefsReady = true;

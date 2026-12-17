@@ -925,9 +925,11 @@ def _build_h3_video_prompt_rules(seconds: float, req_beats: int, *, is_multiref:
         f"Target duration: {sec_val:g}s (actual {eff_sec:.2f}s at 24fps). Pace camera motion, physical actions, and dialogue naturally for this exact duration without repeating scenes. "
         f"Start {body_field} with '[Shot 1]' stating the visual style and opening framing (no timestamp on Shot 1). "
         f"If an intra-clip scene cut happens, write '[Shot 2] At 00:xx.xxx, the camera cuts to ...' with a strictly increasing timestamp within {eff_sec:.2f}s. "
-        "Dialogue rule: assign stable speaker IDs like (S1), (S2) and format spoken lines as: (S1) says: <d>[Language] verbatim line</d> "
-        "(e.g., <d>[Chinese] 报警！</d> or <d>[English] Wait!</d>). Keep spoken dialogue ONLY in its original language verbatim—"
-        "NEVER translate it, NEVER append parenthetical English translations like (\"Call the police!\"), and NEVER repeat the line. "
+        "Dialogue rule: ONLY include spoken lines when the user's notes mention speech/dialogue/talking or explicitly request spoken lines (if no dialogue is requested, omit <d> completely and do not invent dialogue for silent shots). "
+        "When dialogue is requested: assign stable speaker IDs like (S1), (S2) and keep the strict format: (S1) says: <d>[Language] verbatim line</d> "
+        "(e.g., <d>[Chinese] 报警！</d> or <d>[English] Wait!</d>). Keep each line short (6–16 Chinese chars or 3–8 English words), "
+        "limit to one speaker per shot, never span a spoken line across a shot cut or '||' window boundary, match the [Chinese] / [English] tag and spoken text language to the user's notes, "
+        "NEVER translate verbatim dialogue, NEVER append parenthetical English translations like (\"Call the police!\"), and NEVER repeat the line. "
         "overall_soundscape: 1–3 concise English sentences for ambient sound and physical foley only (do not repeat dialogue). "
         "non_diegetic_music: write 'N/A' UNLESS the user explicitly requests background music / BGM / score. "
         + window_rule
@@ -1039,6 +1041,30 @@ def _execute_h3_skill_chat(
     return cleaned, validation
 
 
+def _image_caption_language_rule(ui_language: str = "") -> str:
+    """Builds same-language caption instructions for H3-Image write/polish without forced translation."""
+    lang_low = (ui_language or "").strip().lower()
+    if lang_low in ("zh-tw", "zh_tw", "zh-hant", "zh_hant", "traditional", "繁體中文"):
+        no_notes_lang = "Traditional Chinese"
+    elif lang_low.startswith("zh") or lang_low in ("chinese", "cn", "中文", "简体中文"):
+        no_notes_lang = "Simplified Chinese"
+    elif lang_low.startswith("en") or lang_low == "english":
+        no_notes_lang = "English"
+    else:
+        no_notes_lang = ""
+    fallback_clause = (
+        f"When the user provided no text notes, write the caption in {no_notes_lang}."
+        if no_notes_lang
+        else "When the user provided no text notes, default to English."
+    )
+    return (
+        "Language rule: always write the output still-image caption in the SAME language as the user's input notes/prompt "
+        "(Chinese notes -> fluent Chinese caption; English notes -> fluent English caption) without unwanted translation. "
+        "Preserve all quoted visible text verbatim in its original script and casing. "
+        + fallback_clause
+    )
+
+
 def _build_h3_image_system_prompt(
     *,
     image_count: int = 0,
@@ -1057,7 +1083,7 @@ def _build_h3_image_system_prompt(
 
     parts = [
         "You are an expert still-image prompt engineer for sfumato-ai/tela MiniMax-H3-Image, following MiniMax-H3-Image-PE still-image caption principles.",
-        "Describe ONE finished, visually inspectable still image in fluent, concrete English rather than meta editing commands.",
+        "Describe ONE finished, visually inspectable still image in fluent, concrete prose rather than meta editing commands.",
         "For photographs, portraits, or depicted scenes: specify subject identity, explicit camera-relative orientation "
         "(front-facing, back-facing, left/right profile, front/rear three-quarter), readable pose and hand-to-object contact, "
         "garment fabric weave, environment, directional lighting, optical lens depth, and natural skin or material texture.",
@@ -1088,7 +1114,7 @@ def _build_h3_image_system_prompt(
         )
     else:
         parts.append(
-            "Submode — Text-to-Image still generation: expand into a rich completed English still-image caption "
+            "Submode — Text-to-Image still generation: expand into a rich completed still-image caption "
             "(60-180 words, or longer when detailing posters, infographics, or character sheets)"
             + (", keeping any user-written <Picture N> tags intact." if not is_vision else ".")
         )
@@ -1100,7 +1126,7 @@ def _build_h3_image_system_prompt(
         parts.append(notes_line.strip())
 
     parts.append(
-        "STRICT OUTPUT: Output ONLY ONE plain-text still-image English caption. "
+        "STRICT OUTPUT: Output ONLY ONE plain-text still-image caption. "
         "Never wrap in JSON objects or Markdown code fences, omit explanations, and never output video section headers such as "
         "integrated_multimodal_description:, overall_soundscape:, non_diegetic_music:, or subject_definitions:."
     )
@@ -1542,6 +1568,9 @@ def run_ai_write_prompt(req: AiWritePromptReq) -> dict[str, Any]:
         notes_line=notes_line,
         is_vision=True,
     )
+    sys_prompt = sys_prompt + " " + app_attr("_image_caption_language_rule", _image_caption_language_rule)(
+        getattr(req, "language", "") or ""
+    )
 
     post_fn = app_attr("_post_chat_completion", _post_chat_completion)
     req_mod = app_attr("requests", requests)
@@ -1739,6 +1768,9 @@ def run_polish_prompt(req: PolishPromptReq) -> dict[str, Any]:
             aspect=req.aspect,
             is_vision=False,
         )
+        sys_prompt = sys_prompt + " " + app_attr("_image_caption_language_rule", _image_caption_language_rule)(
+            getattr(req, "language", "") or ""
+        )
 
     payload: dict[str, Any] = {
         "model": model_name,
@@ -1778,6 +1810,7 @@ __all__ = [
     "_execute_h3_skill_chat",
     "_extract_llm_content",
     "_frame_label_font",
+    "_image_caption_language_rule",
     "_image_to_data_uri",
     "_inline_phrase",
     "_is_within",

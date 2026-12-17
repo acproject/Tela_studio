@@ -414,7 +414,10 @@ class TaskManager:
                 self.log("⏹ 任务已由用户手动取消。")
             else:
                 self.last_result = res or {"ok": True}
-                self.log(f"✅ 任务完成：{title}")
+                if self.started_at:
+                    self.elapsed_sec = round(time.monotonic() - self.started_at, 1)
+                elapsed_text = fmt_elapsed(self.elapsed_sec)
+                self.log(f"✅ 任务完成：{title}（总耗时 {elapsed_text}）")
         except RuntimeError as exc:
             status = "canceled" if self.cancel_flag else "failed"
             self.last_error = "任务已手动取消" if self.cancel_flag else str(exc)
@@ -471,7 +474,10 @@ class TaskManager:
                     self.log("⏹ 任务已由用户手动取消。")
                 else:
                     self.last_result = res or {"ok": True}
-                    self.log(f"✅ 任务完成：{title}")
+                    if self.started_at:
+                        self.elapsed_sec = round(time.monotonic() - self.started_at, 1)
+                    elapsed_text = fmt_elapsed(self.elapsed_sec)
+                    self.log(f"✅ 任务完成：{title}（总耗时 {elapsed_text}）")
             except RuntimeError as exc:
                 if self.cancel_flag:
                     self.last_error = "任务已手动取消"

@@ -59,6 +59,7 @@ from studio.services.media_gallery import (
     list_gallery_items,
     toggle_gallery_star_service,
     upload_media_file,
+    upscale_source_file,
 )
 
 router = APIRouter()
@@ -320,6 +321,12 @@ def api_thumb(src: str = Query(...), w: int = Query(360), v: str = Query("")) ->
     return generate_media_thumbnail_service(src=src, w=w, v=v)
 
 
+@router.get("/api/upscale-source")
+def api_upscale_source(rel: str = Query("")) -> FileResponse:
+    src = app_attr("upscale_source_file", upscale_source_file)(rel)
+    return FileResponse(str(src), filename=src.name)
+
+
 @router.get("/api/gallery")
 def api_gallery(
     kind: str = "",
@@ -376,6 +383,7 @@ __all__ = [
     "api_task_state",
     "api_thumb",
     "api_upload_file",
+    "api_upscale_source",
     "api_video_detect_cuts",
     "favicon_ico",
     "index_page",

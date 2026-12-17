@@ -1,12 +1,14 @@
-Source-Available Community License, Version 1.0
-(Modeled after the Sfumato Source-Available Community License v1.0)
+Source-Available Community License, Version 1.1
+(Modeled after the Sfumato Source-Available Community License v1.0,
+ with explicit anti-resale and attribution integrity protections)
 
 Copyright (c) 2026 Shawll (panxxpan)
-Commercial licensing inquiries: https://github.com/panxxpan/Tela-H3-Studio/issues
+Official Repository: https://github.com/panxxpan/Tela-H3-Studio
+Commercial & Authorization Inquiries: https://github.com/panxxpan/Tela-H3-Studio/issues
 
 1. Definitions
-"Software" means the source code, scripts, web interface, and documentation
-distributed in this repository.
+"Software" means the source code, scripts, web interface, integrity modules,
+and documentation distributed in this repository (Tela Studio / Tela-H3-Studio).
 "Legal Entity" means any company, organization, or group of affiliated entities
 under common control (50% or more ownership or management control).
 "Threshold" means USD $1,000,000 in either (a) annual gross revenue, or
@@ -25,27 +27,43 @@ solely if you are:
   (c) a Legal Entity whose annual gross revenue AND total cumulative external
       funding are each strictly below the Threshold.
 
-3. Commercial License Requirement
+3. Strict Non-Resale & No Paid Bundles Clause
+Without prior written authorization from Shawll (panxxpan), no individual or
+entity may sell, resell, rent, lease, charge money or access fees for, bundle
+into paid "one-click packages / installer bundles / tutorials" (on Xianyu,
+Taobao, Pinduoduo, Xiaohongshu, paid groups, memberships, or any platform),
+or otherwise monetize any copy or derivative of this Software.
+This Software is published permanently free and open-source at
+https://github.com/panxxpan/Tela-H3-Studio.
+
+4. Commercial License Requirement
 Any Legal Entity that meets or exceeds the Threshold in either annual gross
 revenue or cumulative external funding may not use, deploy, host as a service,
 or distribute the Software in production or commercial operations without first
-obtaining a separate commercial license from the Licensor.
+obtaining a separate written commercial license from the Licensor.
 
-4. Conditions on Redistribution
-Any permitted redistribution of the Software or derivative works, in source or
-object form, must meet all of the following conditions:
-  (a) retain this License file and all copyright notices intact;
-  (b) clearly indicate any modifications made to the original files; and
-  (c) remain subject to the terms of this License, including Section 3's
-      Commercial License Requirement for downstream recipients.
+5. Attribution & Anti-Resale Notice Integrity Clause
+Any permitted redistribution or modification of the Software or derivative
+works, in source or object form, must meet all of the following conditions:
+  (a) retain this License file (`LICENSE` and `studio/STUDIO_LICENSE.txt`)
+      and all copyright notices intact;
+  (b) preserve intact all author attributions (`Shawll / panxxpan`),
+      startup console and UI free-software anti-scam refund notices, official
+      repository links (`https://github.com/panxxpan/Tela-H3-Studio`), and
+      integrity verification modules (`studio/core/integrity_guard.py` and
+      signed `studio/integrity_manifest.json`); removing or altering them
+      immediately terminates this License;
+  (c) clearly indicate any modifications made to the original files; and
+  (d) remain subject to the terms of this License, including Sections 3 and 4,
+      for downstream recipients.
 
-5. Third-Party Software and Model Weights
+6. Third-Party Software and Model Weights
 This License applies solely to the Software in this repository. The upstream
 inference engine (sfumato-ai/tela), NVIDIA CUDA runtime libraries, FFmpeg, and
 all AI model weights (such as MiniMax-H3, Qwen3-VL, VAEs, and LoRAs) are not
 included in this repository and remain subject to their respective licenses.
 
-6. Disclaimer of Warranty and Limitation of Liability
+7. Disclaimer of Warranty and Limitation of Liability
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE

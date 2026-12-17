@@ -199,6 +199,7 @@ export function getVideoSize(asp, mp) {
 }
 
 export function getImageSize(asp, mp) {
+  if (asp === 'source' || mp === 'source') return '';
   return IMAGE_SIZES[`${asp}|${mp}`] || '1536x2720';
 }
 
@@ -223,10 +224,51 @@ export function getActiveCanvasSize(kind) {
     const defH = kind === 'video' ? 736 : (kind === 'image' ? 2720 : 1312);
     return `${align32Js(st.customW ?? defW, 256, maxSide)}x${align32Js(st.customH ?? defH, 256, maxSide)}`;
   }
-  if (kind === 'image') return getImageSize(st.aspect || '9:16', st.mp || '4mp');
+  if (kind === 'image') {
+    if (st.aspect === 'source' || st.mp === 'source') return '跟随参考图比例/像素';
+    return getImageSize(st.aspect || '9:16', st.mp || '4mp');
+  }
   if (kind === 'video') return getVideoSize(st.aspect || '16:9', st.mp || '0.98');
   const aspShow = st.aspect === 'auto' ? (st.vidMeta?.suggested_aspect || '9:16') : (st.aspect || '9:16');
   return getVideoSize(aspShow, st.mp || '0.98');
+}
+
+function _refreshMpSelectOptions(selId, isSource, isCustom, resolver) {
+  const sel = document.getElementById(selId);
+  if (!sel) return;
+  const opts = Array.from(sel.options || sel.querySelectorAll?.('option') || []);
+  opts.forEach(opt => {
+    const val = opt.value ?? '';
+    if (!opt._baseResText) {
+      opt._baseResText = (opt.dataset?.baseLabel || opt.textContent || '').trim();
+      if (opt.dataset) opt.dataset.baseLabel = opt._baseResText;
+    }
+    const base = opt._baseResText;
+    if (val === 'source') {
+      opt.textContent = base;
+    } else if (isCustom) {
+      opt.textContent = base;
+    } else if (isSource) {
+      opt.textContent = `${base} · 按原图`;
+    } else {
+      const sz = resolver(val);
+      opt.textContent = sz ? `${base} (${sz.replace('x', '×')})` : base;
+    }
+  });
+}
+
+export function refreshResolutionLabels() {
+  const imgAsp = state.image?.aspect || '9:16';
+  const imgIsCustom = imgAsp === 'custom';
+  const imgIsSource = imgAsp === 'source';
+  ['bImgMp', 'pImgMp'].forEach(id => _refreshMpSelectOptions(id, imgIsSource, imgIsCustom, mp => getImageSize(imgAsp, mp)));
+
+  const vidAsp = state.video?.aspect || '16:9';
+  ['bVidMp', 'pVidMp'].forEach(id => _refreshMpSelectOptions(id, false, vidAsp === 'custom', mp => getVideoSize(vidAsp, mp)));
+
+  const swRawAsp = state.swap?.aspect || 'auto';
+  const swAsp = swRawAsp === 'auto' ? (state.swap?.vidMeta?.suggested_aspect || '9:16') : swRawAsp;
+  ['bSwapMp', 'pSwapMp'].forEach(id => _refreshMpSelectOptions(id, false, swRawAsp === 'custom', mp => getVideoSize(swAsp, mp)));
 }
 
 export function _refreshCustomSizeUi(kind) {
@@ -543,6 +585,7 @@ registerActions({
   align32Js,
   _parseSizePairJs,
   getActiveCanvasSize,
+  refreshResolutionLabels,
   _refreshCustomSizeUi,
   syncCustomSize,
   flipCustomSize,

@@ -431,13 +431,21 @@ class ReleaseWhitelistTests(unittest.TestCase):
             self.assertIn(rel, build_release.REQUIRED_IN_ZIP)
 
         # Verify collect_release_files & validate_update_archive allow .wav and reject studio_gallery_stars.json
+        from studio.core.integrity_guard import PROTECTED_RELATIVE_PATHS
+
+        protected_set = set(PROTECTED_RELATIVE_PATHS) | {"studio/integrity_manifest.json"}
         with TemporaryDirectory() as td:
             fake_root = Path(td) / "repo"
             fake_root.mkdir()
-            for req in build_release.REQUIRED_IN_ZIP:
+            for req in dict.fromkeys(tuple(build_release.REQUIRED_IN_ZIP) + tuple(protected_set)):
                 fp = fake_root / req
                 fp.parent.mkdir(parents=True, exist_ok=True)
-                fp.write_bytes(b'STUDIO_VERSION = "0.5.1"\nRECOMMENDED_TELA_VERSION = "0.5.1"\nBEST_TELA_VERSION = "0.5.21"\n' if req == "studio/app.py" else b"RIFFDATA")
+                if req == "studio/app.py":
+                    fp.write_bytes(b'STUDIO_VERSION = "0.5.3"\nRECOMMENDED_TELA_VERSION = "0.5.1"\nBEST_TELA_VERSION = "0.5.22"\n')
+                elif req in protected_set and (repo_root / req).is_file():
+                    fp.write_bytes((repo_root / req).read_bytes())
+                else:
+                    fp.write_bytes(b"RIFFDATA")
             entries = build_release.collect_release_files(fake_root)
             arc_names = {arc for _, arc in entries}
             self.assertIn("studio/static/video_done.wav", arc_names)

@@ -5,6 +5,7 @@
 
 import {
   state,
+  store,
   lastDraftSent,
   refPopState,
   TELA_REF_DRAG_MIME,
@@ -509,11 +510,84 @@ export function applyUploadedFile(target, d) {
   invokeAction('updateCli');
 }
 
+const _lb = { scale: 1, x: 0, y: 0, dragging: false, startX: 0, startY: 0, origX: 0, origY: 0 };
+
+function _applyLbTransform() {
+  const img = document.getElementById('imgLightboxImg');
+  const lbl = document.getElementById('imgLightboxZoomLbl');
+  if (img && img.style) {
+    img.style.transform = `translate(${_lb.x.toFixed(1)}px, ${_lb.y.toFixed(1)}px) scale(${_lb.scale.toFixed(3)})`;
+  }
+  if (lbl) lbl.textContent = Math.abs(_lb.scale - 1) < 0.01 ? '1:1' : `${Math.round(_lb.scale * 100)}%`;
+}
+
+export function lbResetZoom() {
+  _lb.scale = 1;
+  _lb.x = 0;
+  _lb.y = 0;
+  _lb.dragging = false;
+  document.getElementById('imgLightboxStage')?.classList?.remove('is-panning');
+  _applyLbTransform();
+}
+
+export function lbZoomBy(factor) {
+  const next = Math.max(0.5, Math.min(8, _lb.scale * (Number(factor) || 1)));
+  _lb.scale = next;
+  if (next <= 1.001 && Math.abs(next - 1) < 0.05) {
+    _lb.scale = 1;
+    _lb.x = 0;
+    _lb.y = 0;
+  }
+  _applyLbTransform();
+}
+
+export function initLightboxControls() {
+  const stage = document.getElementById('imgLightboxStage');
+  if (!stage || stage.dataset?.lbBound || typeof stage.addEventListener !== 'function') return;
+  if (stage.dataset) stage.dataset.lbBound = '1';
+  stage.addEventListener('wheel', (e) => {
+    e.preventDefault?.();
+    lbZoomBy(e.deltaY < 0 ? 1.15 : 1 / 1.15);
+  }, { passive: false });
+  stage.addEventListener('dblclick', () => {
+    if (_lb.scale > 1.05) lbResetZoom();
+    else { _lb.scale = 2; _applyLbTransform(); }
+  });
+  stage.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault?.();
+    _lb.dragging = true;
+    _lb.startX = e.clientX;
+    _lb.startY = e.clientY;
+    _lb.origX = _lb.x;
+    _lb.origY = _lb.y;
+    stage.classList?.add('is-panning');
+  });
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('mousemove', (e) => {
+      if (!_lb.dragging) return;
+      _lb.x = _lb.origX + (e.clientX - _lb.startX);
+      _lb.y = _lb.origY + (e.clientY - _lb.startY);
+      _applyLbTransform();
+    });
+    window.addEventListener('mouseup', () => {
+      if (!_lb.dragging) return;
+      _lb.dragging = false;
+      document.getElementById('imgLightboxStage')?.classList?.remove('is-panning');
+    });
+  }
+}
+
 export function previewBySrc(src, name) {
   if (!src) return;
-  document.getElementById('imgLightboxImg').src = src;
-  document.getElementById('imgLightboxName').textContent = name || '';
-  document.getElementById('imgLightbox').classList.add('show');
+  initLightboxControls();
+  lbResetZoom();
+  const img = document.getElementById('imgLightboxImg');
+  const nm = document.getElementById('imgLightboxName');
+  const box = document.getElementById('imgLightbox');
+  if (img) img.src = src;
+  if (nm) nm.textContent = name || '';
+  box?.classList?.add('show');
 }
 
 export function thumbAttrs(url, name, thumbUrl = '') {
@@ -525,7 +599,9 @@ export function closePreview() {
   const box = document.getElementById('imgLightbox');
   if (!box || !box.classList.contains('show')) return;
   box.classList.remove('show');
-  document.getElementById('imgLightboxImg').src = '';
+  lbResetZoom();
+  const img = document.getElementById('imgLightboxImg');
+  if (img) img.src = '';
 }
 
 export function reorderRefList(group, fromIdx, toIdx) {
@@ -651,12 +727,44 @@ export function toggleRefPromptOnly(group, idx) {
 /* ================= @ REFERENCE AUTOCOMPLETE POPOVER ================= */
 
 export function getRefCandidatesForInput(el) {
-  if (el?.id === 'promptExpandTextarea' && _promptExpandTarget) {
-    el = _promptExpandTarget;
+  let shotIdx = -1;
+  if (el?.id === 'promptExpandTextarea') {
+    if (Number.isInteger(store._promptExpandShotIdx) && store._promptExpandShotIdx >= 0) {
+      shotIdx = store._promptExpandShotIdx;
+    } else if (store._promptExpandTarget) {
+      el = store._promptExpandTarget;
+    }
+  }
+  if (shotIdx < 0 && el?.dataset?.shotIdx !== undefined && el.dataset.shotIdx !== '') {
+    shotIdx = Number(el.dataset.shotIdx);
   }
   const id = el?.id || '';
   const out = [];
   const add = (tag, name, url, kind = 'image') => out.push({ tag, name: name || '', url: url || '', kind });
+  if (shotIdx >= 0) {
+    const v = state.video || {};
+    const sh = (v.shots || [])[shotIdx] || {};
+    let p = 0;
+    const gRefs = Array.isArray(v.shotsGlobalRefs) ? v.shotsGlobalRefs : (Array.isArray(v.shotsRefs) ? v.shotsRefs : []);
+    gRefs.forEach(x => add(`<Picture ${++p}>`, `全局 · ${x?.name || '参考图'}`, x?.url || '', 'image'));
+    if (Array.isArray(sh.refs) && sh.refs.length) {
+      sh.refs.forEach(x => add(`<Picture ${++p}>`, x?.name || '本镜参考图', x?.url || '', 'image'));
+    } else {
+      const refMetas = Array.isArray(sh.refMeta) ? sh.refMeta : [];
+      const rawRefs = Array.isArray(sh.ref) ? sh.ref : (typeof sh.ref === 'string' && sh.ref.trim() ? [sh.ref.trim()] : []);
+      const n = Math.max(refMetas.length, rawRefs.length);
+      for (let i = 0; i < n; i++) {
+        const rm = refMetas[i] || {};
+        const fallbackNm = String(rawRefs[i] || '').split(/[/\\]/).pop() || '本镜参考图';
+        add(`<Picture ${++p}>`, rm.name || fallbackNm, rm.url || '', 'image');
+      }
+    }
+    const fUrl = sh.firstUrl || sh.first_url || '';
+    const lUrl = sh.lastUrl || sh.last_url || '';
+    if (fUrl) add(`<Picture ${++p}>`, `首帧 · ${sh.first_name || '首帧图'}`, fUrl, 'image');
+    if (lUrl) add(`<Picture ${++p}>`, `尾帧 · ${sh.last_name || '尾帧图'}`, lUrl, 'image');
+    return out;
+  }
   if (id === 'bVidPrompt' || id === 'pVidPrompt') {
     const v = state.video;
     if (v.submode === 'multiref') {
@@ -669,15 +777,28 @@ export function getRefCandidatesForInput(el) {
     } else if (v.submode === 'fl2va') {
       if (v.firstUrl) add('<Picture 1>', '首帧 · ' + v.firstName, v.firstUrl, 'image');
       if (v.lastUrl) add('<Picture 2>', '尾帧 · ' + v.lastName, v.lastUrl, 'image');
+    } else if (v.submode === 'inpaint') {
+      const inpUrl = v.inpImgUrl || v.canvasUrl || v.singleUrl;
+      const inpName = v.canvasName || v.singleName || '待修底图';
+      if (inpUrl) add('<Picture 1>', inpName, inpUrl, 'image');
+    } else if (v.submode === 'extend') {
+      const extUrl = v.extendVidUrl || v.extendUrl;
+      if (extUrl) add('<Video 1>', '续写视频 · ' + (v.extendName || ''), '', 'video');
+    } else if (v.submode === 'dub') {
+      const dubUrl = v.dubVidUrl || v.dubUrl;
+      if (dubUrl) add('<Video 1>', '配音原片 · ' + (v.dubName || ''), '', 'video');
     } else if (v.singleUrl) {
       add('<Picture 1>', v.singleName, v.singleUrl, 'image');
     }
-  } else if (id === 'bSwapEditPrompt' || id === 'pSwapCustomPrompt') {
+  } else if (id === 'bSwapEditPrompt' || id === 'pSwapCustomPrompt' || id === 'bSwapSceneNote' || id === 'pSwapSceneNote') {
     if (state.swap.roleUrl) add('<Picture 1>', state.swap.roleName || '角色图', state.swap.roleUrl, 'image');
     (state.swap.extraRefs || []).forEach((x, i) => add(`<Picture ${i + 2}>`, x.name, x.url, 'image'));
     if (state.swap.vidUrl) add('<Video 1>', state.swap.vidName || '原视频', '', 'video');
   } else if (id === 'bImgPrompt' || id === 'pImgPrompt') {
-    (state.image.refs || []).forEach((x, i) => add(`<Picture ${i + 1}>`, x.name, x.url, 'image'));
+    let p = 0;
+    const inpUrl = state.image.submode === 'inpaint' ? (state.image.inpImgUrl || state.image.canvasUrl || '') : '';
+    if (inpUrl) add(`<Picture ${++p}>`, `底图 · ${state.image.canvasName || '待修改底图'}`, inpUrl, 'image');
+    (state.image.refs || []).forEach(x => add(`<Picture ${++p}>`, x.name, x.url, 'image'));
   }
   return out;
 }
@@ -701,12 +822,16 @@ export function renderRefPop() {
     return `<div class="ri${i === refPopState.idx ? ' on' : ''}" data-i="${i}">${sw}<span class="tg mono" data-i18n-skip>${esc(it.tag)}</span><span class="nm" data-i18n-skip>${esc(it.name)}</span></div>`;
   }).join('');
   box.classList.add('show');
-  const r = refPopState.el.getBoundingClientRect();
+  const r = typeof refPopState.el.getBoundingClientRect === 'function'
+    ? refPopState.el.getBoundingClientRect()
+    : { left: 20, top: 80, bottom: 120 };
   const bh = Math.min(box.offsetHeight || 160, 260);
   const bw = Math.min(box.offsetWidth || 320, 380);
-  box.style.left = Math.round(Math.max(10, Math.min(r.left + 8, window.innerWidth - bw - 12))) + 'px';
+  const winW = (typeof window !== 'undefined' && window.innerWidth) || 1280;
+  const winH = (typeof window !== 'undefined' && window.innerHeight) || 720;
+  box.style.left = Math.round(Math.max(10, Math.min(r.left + 8, winW - bw - 12))) + 'px';
   const below = r.bottom + 5;
-  const topPos = (below + bh + 10 <= window.innerHeight) ? below : Math.max(64, r.top - bh - 5);
+  const topPos = (below + bh + 10 <= winH) ? below : Math.max(64, r.top - bh - 5);
   box.style.top = Math.round(topPos) + 'px';
   box.querySelectorAll('.ri[data-i]').forEach(node => {
     node.addEventListener('mousedown', ev => { ev.preventDefault(); pickRefItem(Number(node.dataset.i)); });
@@ -714,8 +839,9 @@ export function renderRefPop() {
 }
 
 export function updateRefPop(ta) {
-  const pos = ta.selectionStart ?? 0;
-  const m = ta.value.slice(0, pos).match(/(^|[^\w@])@([^\s\n@]{0,20})$/u);
+  const val = String(ta?.value || '');
+  const pos = ta?.selectionStart ?? val.length;
+  const m = val.slice(0, pos).match(/(^|[^\w@＠])[@＠]([^\s\n@＠]{0,20})$/u);
   if (!m) { hideRefPop(); return; }
   const at = pos - m[2].length - 1;
   const all = getRefCandidatesForInput(ta);
@@ -733,19 +859,33 @@ export function pickRefItem(i) {
   const at = refPopState.at, pos = ta.selectionStart ?? ta.value.length;
   const txt = ta.value.slice(0, at) + it.tag + ' ' + ta.value.slice(pos);
   hideRefPop();
-  if (ta.id === 'bVidPrompt' || ta.id === 'pVidPrompt') invokeAction('syncVidField', 'prompt', txt);
-  else if (ta.id === 'bSwapEditPrompt' || ta.id === 'pSwapCustomPrompt') invokeAction('syncSwapField', 'customPrompt', txt);
-  else if (ta.id === 'bImgPrompt' || ta.id === 'pImgPrompt') invokeAction('syncImgField', 'prompt', txt);
-  else ta.value = txt;
-  ta.focus();
+  ta.value = txt;
+  if (ta.id === 'bVidPrompt' || ta.id === 'pVidPrompt') {
+    invokeAction('syncVidField', 'prompt', txt);
+    updateDialogueHint();
+    refreshDialogueHighlights();
+  } else if (ta.id === 'bSwapEditPrompt' || ta.id === 'pSwapCustomPrompt') {
+    invokeAction('syncSwapField', 'customPrompt', txt);
+  } else if (ta.id === 'bSwapSceneNote' || ta.id === 'pSwapSceneNote') {
+    invokeAction('syncSwapField', 'sceneNote', txt);
+  } else if (ta.id === 'bImgPrompt' || ta.id === 'pImgPrompt') {
+    invokeAction('syncImgField', 'prompt', txt);
+  } else if (ta.id === 'promptExpandTextarea') {
+    invokeAction('onPromptExpandInput');
+  } else if (ta.dataset?.shotIdx !== undefined && ta.dataset.shotIdx !== '') {
+    invokeAction('syncShotField', Number(ta.dataset.shotIdx), 'prompt', txt);
+  }
+  ta.focus?.();
   const np = at + it.tag.length + 1;
-  ta.setSelectionRange(np, np);
+  ta.setSelectionRange?.(np, np);
 }
 
 export function bindRefAutocomplete(ta) {
-  if (!ta) return;
+  if (!ta || ta.dataset?.refAcBound) return;
+  if (ta.dataset) ta.dataset.refAcBound = '1';
   ta.addEventListener('input', () => updateRefPop(ta));
   ta.addEventListener('click', () => updateRefPop(ta));
+  ta.addEventListener('compositionend', () => updateRefPop(ta));
   ta.addEventListener('keydown', e => {
     const box = document.getElementById('refPop');
     if (!box?.classList.contains('show') || refPopState.el !== ta) return;
@@ -761,7 +901,159 @@ export function bindRefAutocomplete(ta) {
       e.preventDefault(); hideRefPop();
     }
   });
-  ta.addEventListener('blur', () => setTimeout(hideRefPop, 150));
+  ta.addEventListener('blur', () => {
+    const t = setTimeout(() => {
+      const active = typeof document !== 'undefined' ? document.activeElement : null;
+      if (refPopState.el === ta && active !== ta) hideRefPop();
+    }, 150);
+    t?.unref?.();
+  });
+}
+
+/* ================= DIALOGUE HINT & HIGHLIGHT OVERLAY (PR #54) ================= */
+
+export function insertDialogueTemplate(targetId = '') {
+  const tid = (typeof targetId === 'string' && targetId)
+    ? targetId
+    : (store.mode === 'pro' ? 'pVidPrompt' : 'bVidPrompt');
+  const ta = document.getElementById(tid) || document.getElementById('bVidPrompt') || document.getElementById('pVidPrompt');
+  if (!ta) return;
+  const val = String(ta.value || '');
+  const s = ta.selectionStart ?? val.length;
+  const e = ta.selectionEnd ?? val.length;
+  const spIdx = val.includes('(S1)') ? 2 : 1;
+  const snippet = `(S${spIdx}) says: <d>[Chinese] 在这里写一句短台词</d>`;
+  const before = val.slice(0, s);
+  const after = val.slice(e);
+  const padL = before && !/[\s\n]$/.test(before) ? '\n' : '';
+  const padR = after && !/^[\s\n]/.test(after) ? '\n' : '';
+  const txt = before + padL + snippet + padR + after;
+  ta.value = txt;
+  invokeAction('syncVidField', 'prompt', txt);
+  updateDialogueHint();
+  refreshDialogueHighlights();
+  ta.focus?.();
+  const innerStart = before.length + padL.length + snippet.indexOf('在这里写一句短台词');
+  const innerEnd = innerStart + '在这里写一句短台词'.length;
+  ta.setSelectionRange?.(innerStart, innerEnd);
+}
+
+export function updateDialogueHint() {
+  const p = String(state.video?.prompt || '');
+  const hasDialSyntax = /<\/?d>|\(S\d+\)\s*says\s*:/i.test(p);
+  const hints = ['bVidDialogueHint', 'pVidDialogueHint'].map(id => document.getElementById(id)).filter(Boolean);
+  if (!hints.length) return;
+  if (!hasDialSyntax) {
+    hints.forEach(el => { el.classList?.add('hidden'); el.textContent = ''; });
+    return;
+  }
+  const openCnt = (p.match(/<d>/gi) || []).length;
+  const closeCnt = (p.match(/<\/d>/gi) || []).length;
+  const blocks = [...p.matchAll(/<d>([\s\S]*?)<\/d>/gi)];
+  const sec = Number(state.video?.seconds) || 5;
+  const maxCjk = Math.max(6, Math.round(sec * 3.8));
+  let msg = '';
+  if (openCnt !== closeCnt) {
+    msg = `⚠ 检测到未闭合的 <d>...</d> 标签（<d> ×${openCnt}，</d> ×${closeCnt}），请补齐标签否则台词可能漏音或串台。`;
+  } else if (!blocks.length) {
+    msg = '提示：使用 (S1) says: <d>[Chinese] 台词内容</d> 即可让指定说话人开口。';
+  } else {
+    const missingLang = blocks.some(b => !/^\s*\[[^\]]+\]/.test(b[1] || ''));
+    const plainLen = blocks.reduce((acc, b) => acc + String(b[1] || '').replace(/^\s*\[[^\]]+\]\s*/, '').trim().length, 0);
+    const baseTip = `已识别 ${blocks.length} 句台词（约 ${plainLen} 字符 · ${sec}s 建议 ≤ ${maxCjk} 中文字）`;
+    msg = missingLang
+      ? `${baseTip}；建议在 <d> 内以 [Chinese] / [English] 标注语种。`
+      : `${baseTip} · 支持多个说话人 (S1) / (S2)。`;
+  }
+  hints.forEach(el => {
+    el.textContent = msg;
+    el.classList?.remove('hidden');
+  });
+}
+
+function _buildDialogueHighlightHtml(text) {
+  const src = String(text || '');
+  const tokRe = /(\(S(\d+)\)\s*(?:says\s*:)?|<d>[\s\S]*?<\/d>)/gi;
+  let out = '';
+  let last = 0;
+  let curSp = 1;
+  let m;
+  while ((m = tokRe.exec(src)) !== null) {
+    if (m.index > last) out += esc(src.slice(last, m.index));
+    const tok = m[1];
+    if (m[2]) {
+      curSp = ((Math.max(1, Number(m[2])) - 1) % 4) + 1;
+      out += `<span class="dh-seg dh-s${curSp}">${esc(tok)}</span>`;
+    } else {
+      const inner = tok.slice(3, -4);
+      const langM = inner.match(/^(\s*\[[^\]]+\])([\s\S]*)$/);
+      const bodyHtml = langM
+        ? `<span class="dh-tag">${esc(langM[1])}</span>${esc(langM[2])}`
+        : esc(inner);
+      out += `<span class="dh-seg dh-s${curSp}"><span class="dh-tag">&lt;d&gt;</span>${bodyHtml}<span class="dh-tag">&lt;/d&gt;</span></span>`;
+    }
+    last = tokRe.lastIndex;
+  }
+  if (last < src.length) out += esc(src.slice(last));
+  return out + (src.endsWith('\n') ? '\n ' : '');
+}
+
+export function refreshDialogueHighlights() {
+  const on = store.dialogueHighlight !== false;
+  [
+    { wrapId: 'bVidPromptHighlightWrap', taId: 'bVidPrompt', chkId: 'bVidDhToggle' },
+    { wrapId: 'pVidPromptHighlightWrap', taId: 'pVidPrompt', chkId: 'pVidDhToggle' },
+  ].forEach(({ wrapId, taId, chkId }) => {
+    const chk = document.getElementById(chkId);
+    if (chk) chk.checked = on;
+    const wrap = document.getElementById(wrapId);
+    const ta = document.getElementById(taId);
+    if (!wrap || !ta) return;
+    const val = String(ta.value || '');
+    const active = on && /<\/?d>|\(S\d+\)\s*says\s*:/i.test(val);
+    wrap.classList?.toggle('is-dh-on', active);
+    wrap.classList?.toggle('has-val', !!val);
+    const inner = wrap.querySelector?.('.prompt-highlight-inner');
+    if (inner) {
+      inner.innerHTML = active ? _buildDialogueHighlightHtml(val) : '';
+      if (inner.style) inner.style.transform = `translate(${-(ta.scrollLeft || 0)}px, ${-(ta.scrollTop || 0)}px)`;
+    }
+  });
+}
+
+export function toggleDialogueHighlight(on) {
+  store.dialogueHighlight = !!on;
+  try { localStorage?.setItem?.('tela.ui.dialogueHighlight', on ? '1' : '0'); } catch {}
+  refreshDialogueHighlights();
+}
+
+export function initDialogueHighlight() {
+  try {
+    const saved = localStorage?.getItem?.('tela.ui.dialogueHighlight');
+    if (saved === '0') store.dialogueHighlight = false;
+    else if (store.dialogueHighlight === undefined) store.dialogueHighlight = true;
+  } catch {}
+  ['bVidPrompt', 'pVidPrompt'].forEach(id => {
+    const ta = document.getElementById(id);
+    if (!ta || ta.dataset?.dhBound || typeof ta.addEventListener !== 'function') return;
+    if (ta.dataset) ta.dataset.dhBound = '1';
+    const syncScroll = () => {
+      const wrap = ta.closest?.('.prompt-highlight-wrap');
+      const inner = wrap?.querySelector?.('.prompt-highlight-inner');
+      if (inner?.style) inner.style.transform = `translate(${-(ta.scrollLeft || 0)}px, ${-(ta.scrollTop || 0)}px)`;
+    };
+    ta.addEventListener('scroll', syncScroll);
+    ta.addEventListener('input', () => { updateDialogueHint(); refreshDialogueHighlights(); });
+    ta.addEventListener('compositionend', () => { updateDialogueHint(); refreshDialogueHighlights(); });
+    if (typeof ResizeObserver === 'function') {
+      try {
+        const ro = new ResizeObserver(() => { syncScroll(); });
+        ro.observe(ta);
+      } catch {}
+    }
+  });
+  updateDialogueHint();
+  refreshDialogueHighlights();
 }
 
 /* ================= REFMOD MANAGEMENT & BUILDER MODAL ================= */
@@ -989,7 +1281,7 @@ export function renderSwapAiInputsSummary() {
   });
   ['bSwapSceneNote', 'pSwapSceneNote'].forEach(id => {
     const el = document.getElementById(id);
-    if (el && document.activeElement !== el && el.value !== (state.swap.sceneNote || '')) {
+    if (el && el.value !== (state.swap.sceneNote || '')) {
       el.value = state.swap.sceneNote || '';
     }
   });
@@ -1102,6 +1394,9 @@ registerActions({
   applySuggestedMediaAspect,
   applyUploadedFile,
   previewBySrc,
+  lbZoomBy,
+  lbResetZoom,
+  initLightboxControls,
   thumbAttrs,
   closePreview,
   reorderRefList,
@@ -1117,6 +1412,11 @@ registerActions({
   updateRefPop,
   pickRefItem,
   bindRefAutocomplete,
+  insertDialogueTemplate,
+  updateDialogueHint,
+  refreshDialogueHighlights,
+  toggleDialogueHighlight,
+  initDialogueHighlight,
   addRefmodFromSelect,
   _normalizeRefmodItems,
   setGlobalRefmodStrength,

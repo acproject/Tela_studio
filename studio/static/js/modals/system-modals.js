@@ -44,6 +44,12 @@ export function openModal(id) {
 export function closeModal(id, opts = {}) {
   const modal = document.getElementById(id);
   if (!modal) return;
+  if (id === 'integrityAlarmModal' && store._integrityLocked && !opts?.force) {
+    return;
+  }
+  if (id === 'officialNoticeModal') {
+    try { globalThis._markOfficialNoticeAcked?.(); } catch {}
+  }
   if (id === 'promptExpandModal') {
     store._promptExpandTarget = null;
     store._promptExpandShotIdx = -1;
@@ -92,6 +98,7 @@ export function initModalHost() {
     const openMasks = [...(document.querySelectorAll?.('.mask.open') || [])];
     if (openMasks.length) {
       const top = openMasks[openMasks.length - 1];
+      if (top?.id === 'integrityAlarmModal' && store._integrityLocked) return;
       if (top?.id) closeModal(top.id);
     }
   });
@@ -152,6 +159,7 @@ export function _applyPromptExpandValue(val) {
     if (tid === 'bVidPrompt' || tid === 'pVidPrompt') globalThis.syncVidField?.('prompt', val);
     else if (tid === 'bImgPrompt' || tid === 'pImgPrompt') globalThis.syncImgField?.('prompt', val);
     else if (tid === 'bSwapEditPrompt' || tid === 'pSwapCustomPrompt') globalThis.syncSwapField?.('customPrompt', val);
+    else if (tid === 'bSwapSceneNote' || tid === 'pSwapSceneNote') globalThis.syncSwapField?.('sceneNote', val);
     else {
       try {
         if (typeof store._promptExpandTarget.dispatchEvent === 'function' && typeof Event === 'function') {
@@ -268,6 +276,25 @@ export function onSettingsGpuChange(rawVal) {
 }
 
 export function openModelsModal() { openModal('modelsModal'); }
+export function openModelsHighlight(pkgId = '') {
+  if (pkgId && store.mgrPkgs && typeof store.mgrPkgs.add === 'function') {
+    store.mgrPkgs.add(pkgId);
+  }
+  openModal('modelsModal');
+  if (!pkgId) return;
+  const flash = () => {
+    const card = document.querySelector?.(`#mgrPkgGrid .pkg[data-pkg="${pkgId}"]`);
+    if (!card) return;
+    try { card.scrollIntoView?.({ behavior: 'smooth', block: 'center' }); } catch {}
+    card.classList?.remove?.('pkg-hl');
+    try { void card.offsetWidth; } catch {}
+    card.classList?.add?.('pkg-hl');
+    const t = setTimeout(() => { card.classList?.remove?.('pkg-hl'); }, 2600);
+    t?.unref?.();
+  };
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => setTimeout(flash, 30));
+  else flash();
+}
 export function closeModelsModal() { closeModal('modelsModal'); }
 export function openComfyModal() { openModal('comfyModal'); }
 
@@ -455,7 +482,7 @@ export function renderModelManager() {
     const allInst = pkgIds.every(id => catById[id]?.installed);
     const missGb = pkgIds.reduce((a, id) => a + (catById[id]?.installed ? 0 : (catById[id]?.size_gb || 0)), 0);
     return `
-      <div class="pkg ${on ? 'on' : ''}" onclick="togglePkg('${p.id}')">
+      <div class="pkg ${on ? 'on' : ''}" data-pkg="${p.id}" onclick="togglePkg('${p.id}')">
         <div style="display:flex;justify-content:space-between;align-items:center;">
           <strong style="font-size:13.5px;">${p.title}</strong>
           <span class="badge ${allInst ? 'b-green' : (on ? 'b-blue' : '')}">${allInst ? '文件已齐' : (on ? '已选' : '未选')}</span>
@@ -868,19 +895,32 @@ export function refreshSettingsGpuAndVram(opts = {}) {
         opt.disabled = cc > 0 && cc < 120;
       } else if (opt.value === 'nvfp4') {
         opt.disabled = (cc > 0 && cc < 86) || (cc > 0 && cc < 120 && !caps.text_nvfp4_ampere);
+      } else if (opt.value === 'w4a16') {
+        opt.disabled = !!(doc.tela_exists && caps.text_w4a16 === false);
       } else {
         opt.disabled = false;
       }
     }
-    if (tqEl.selectedOptions[0]?.disabled) tqEl.value = 'auto';
+    if (tqEl.selectedOptions?.[0]?.disabled) tqEl.value = 'auto';
+  }
+  const pmEl = document.getElementById('cfgPreviewMode');
+  if (pmEl && pmEl.options) {
+    for (const opt of pmEl.options) {
+      if (opt.value === 'taeh3_12' || opt.value === 'taeh3_24') {
+        opt.disabled = !!(doc.tela_exists && caps.preview_taeh3 === false);
+      } else {
+        opt.disabled = false;
+      }
+    }
+    if (pmEl.selectedOptions?.[0]?.disabled) pmEl.value = 'auto';
   }
 }
 
 export function switchSettingsTab(tab) {
-  const valid = ['models', 'ai', 'mcp', 'update'].includes(tab) ? tab : 'models';
+  const valid = ['models', 'ai', 'mcp', 'update', 'about'].includes(tab) ? tab : 'models';
   store.activeSettingsTab = valid;
   document.querySelectorAll('#cfgTabs .cfg-tab').forEach(b => b.classList.toggle('active', b.dataset.tab === valid));
-  ['models', 'ai', 'mcp', 'update'].forEach(t => {
+  ['models', 'ai', 'mcp', 'update', 'about'].forEach(t => {
     document.getElementById('cfgPane-' + t)?.classList.toggle('hidden', t !== valid);
   });
 }
@@ -899,6 +939,7 @@ export function captureSettingsSnapshot() {
     ram_custom_gb: String(g('cfgRamCustomGb')?.value || '').trim(),
     spill_dir: String(g('cfgSpillDir')?.value || '').trim(),
     text_quant: String(g('cfgTextQuant')?.value || 'auto'),
+    preview_mode: String(g('cfgPreviewMode')?.value || 'auto'),
     gpu_limit: String(g('cfgGpuLimit')?.value || '0'),
     llm_base: String(g('cfgLlmBase')?.value || '').trim(),
     llm_key: String(g('cfgLlmKey')?.value || '').trim(),
@@ -919,6 +960,8 @@ export function fillSettingsModal() {
   document.getElementById('cfgVramPolicy').value = c.vram_policy || 'auto';
   const tqEl = document.getElementById('cfgTextQuant');
   if (tqEl) tqEl.value = c.text_quant || (c.text_int4 ? 'int4' : 'auto');
+  const pmEl = document.getElementById('cfgPreviewMode');
+  if (pmEl) pmEl.value = c.preview_mode || 'auto';
   const glEl = document.getElementById('cfgGpuLimit');
   if (glEl) glEl.value = String(c.gpu_limit || 0);
   const cfEl = document.getElementById('cfgComfyFallback');
@@ -951,6 +994,13 @@ export function fillSettingsModal() {
   if (autoUpdEl) autoUpdEl.checked = c.auto_check_update !== false;
   const mirrorEl = document.getElementById('cfgUpdateMirror');
   if (mirrorEl) mirrorEl.value = c.update_mirror || '';
+  const aboutVerEl = document.getElementById('aboutVerLine');
+  if (aboutVerEl) {
+    const stVer = store.appStatus?.version || '0.5.3';
+    const bestTela = store.appStatus?.update?.tela_compat?.best_version || store.updateInfo?.tela_compat?.best_version || '0.5.22';
+    aboutVerEl.textContent = `Tela Studio v${stVer} · Best Engine: tela v${bestTela}`;
+  }
+  globalThis.syncOfficialAndIntegrityUi?.(store.appStatus);
   loadMcpStatus();
   store._settingsSnapshot = captureSettingsSnapshot();
 }
@@ -1137,6 +1187,7 @@ export async function saveSettings(opts = {}) {
       ram_budget_custom_gb: ramMode === 'custom' ? ramGbVal : (Number.isFinite(ramGbVal) && ramGbVal >= 4 && ramGbVal <= maxRam ? ramGbVal : 0),
       spill_dir: (document.getElementById('cfgSpillDir')?.value || '').trim(),
       text_quant: document.getElementById('cfgTextQuant')?.value || 'auto',
+      preview_mode: document.getElementById('cfgPreviewMode')?.value || 'auto',
       gpu_limit: Number(document.getElementById('cfgGpuLimit')?.value || 0),
       comfyui_fallback: document.getElementById('cfgComfyFallback')?.checked !== false,
       llm_api_base: document.getElementById('cfgLlmBase').value.trim(),
@@ -1172,7 +1223,7 @@ export function syncUpdateMetaFromStatus() {
     store.updateInfo = {
       ok: null,
       status: 'idle',
-      current_version: u.current_version || store.appStatus.version || '0.5.1',
+      current_version: u.current_version || store.appStatus.version || '0.5.3',
       latest_version: '',
       update_available: false,
       git_managed: !!u.git_managed,
@@ -1224,7 +1275,7 @@ export function openUpdateModal() { openModal('updateModal'); }
 export function renderUpdateModal() {
   const info = store.updateInfo || {};
   const localMeta = store.appStatus?.update || {};
-  const curVer = info.current_version || localMeta.current_version || store.appStatus?.version || '0.5.1';
+  const curVer = info.current_version || localMeta.current_version || store.appStatus?.version || '0.5.3';
   const latVer = info.latest_version || '';
   const avail = !!info.update_available;
   const skipped = !!info.skipped;
@@ -1301,7 +1352,7 @@ export function renderUpdateModal() {
   telaBadge.className = 'badge ' + m.bcls;
   telaBadge.textContent = m.lbl;
   document.getElementById('updTelaLocal').textContent = tc.tela_exists ? (tc.local_version ? 'v' + tc.local_version : '未知') : '未安装';
-  document.getElementById('updTelaBest').textContent = 'v' + (tc.best_version || '0.5.18');
+  document.getElementById('updTelaBest').textContent = 'v' + (tc.best_version || '0.5.22');
   document.getElementById('updTelaMin').textContent = 'v' + (tc.min_version || '0.5.1');
   document.getElementById('updTelaSummary').textContent = tc.summary || '正在核对本机 Tela 引擎版本...';
   const tLink = document.getElementById('updTelaLink');
@@ -1489,6 +1540,7 @@ registerActions({
   onSwitchGpuDevice,
   onSettingsGpuChange,
   openModelsModal,
+  openModelsHighlight,
   closeModelsModal,
   openComfyModal,
   renderModelManager,

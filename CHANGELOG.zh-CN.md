@@ -6,6 +6,43 @@
 
 ---
 
+## v0.5.3（2026-12-16）
+
+### 提示词 `@` 自动补全、全站布局加固与社区 PR/Issue 合入
+- **提示词 `@` 自动补全全面修复与灯箱层级加固**：
+  - 修复输入框处于聚焦态时点击选中 `<Picture N>` 无法写入的 Bug，提升 `.ref-pop`（`z-index: 115`）与图片灯箱（`z-index: 125`）弹窗层级。
+  - 补齐「放大编写」弹窗（`#promptExpandModal`）与故事板逐镜卡片（`data-shot-idx`）的 `@` 引用联想，支持中文全角 `＠` 触发，并新增 `inpaint` 底图、`extend` 续写、`dub` 与换人场景标签说明。
+- **长 LoRA 名称 Flex 溢出修复与全站布局加固**：
+  - 修复附加/主 LoRA 选中超长文件名时挤压右侧强度输入框与删除按钮出界的问题，并全局加固 `.ss-wrap` 与 `.g2/.g3/.g4` 栅格容器防溢出。
+- **生图全档位 `1MP–16MP` 分辨率阶梯 + 「原图比例 / 原图像素」跟随参考图（[PR #56](https://github.com/panxxpan/Tela-H3-Studio/pull/56)，感谢 [@fivemz](https://github.com/fivemz)）**：
+  - 新增 `1mp` / `2mp` / `4mp` / `6mp` / `8mp` / `12mp` / `16mp`（共 42 档 32px 对齐）完整像素阶梯，并支持 `source` 跟随参考图原比例/原像素精确回缩输出（未传参考图时由 L1 门禁提示并可一键切回）。
+- **混合底座与 `ref2v_turbo` 加速 LoRA 识别 & 内置 Turbo 模型 6 步直跑（[PR #63](https://github.com/panxxpan/Tela-H3-Studio/pull/63) / [Issue #61](https://github.com/panxxpan/Tela-H3-Studio/issues/61)、[Issue #64](https://github.com/panxxpan/Tela-H3-Studio/issues/64)，感谢 [@jqiris](https://github.com/jqiris)、[@kumo-31](https://github.com/kumo-31)）**：
+  - 修复 `hybrid (fl2va+ref2va)` 混合底座在 `lora=auto` 时退回 25 步以及 `ref2v_turbo_8step` / `4step` 加速 LoRA 识别问题。
+  - 放行自带 `Turbo` / `6step` / `4step` / `distill` 蒸馏底座在无外挂 LoRA 时按低步数直跑，不再被 L3 误拦。
+- **超分原素材/成片对比与灯箱缩放、台词格式提示高亮、图生词语言对齐、步数耗时透显及模型管家高亮定位（[PR #54](https://github.com/panxxpan/Tela-H3-Studio/pull/54)、[#55](https://github.com/panxxpan/Tela-H3-Studio/pull/55)、[#57](https://github.com/panxxpan/Tela-H3-Studio/pull/57)、[#58](https://github.com/panxxpan/Tela-H3-Studio/pull/58)、[#59](https://github.com/panxxpan/Tela-H3-Studio/pull/59)，感谢 [@fivemz](https://github.com/fivemz)）**：
+  - 高清超分舞台新增超分前原图与超分后成片并排/卷帘/透明度叠加对比，并为图片灯箱新增滚轮缩放、左键拖拽平移与双击 `1:1 / 2×` 切换。
+  - 视频提示词区新增 `+ 台词` 模板插入、`(S1) says: <d>` 说话人台词高亮与未闭合/语种/字数实时提示。
+  - 升级 H3-Image AI 写词/润色语言规则以对齐当前界面语言，在舞台与 `.meta.json` 透显实际步数与耗时，点击缺失依赖芯片可一键高亮定位并展开模型管家对应条目。
+
+---
+
+## v0.5.2（2026-12-16）
+
+### 全量适配 `sfumato-ai/tela v0.5.22` 引擎（`BEST_TELA_VERSION = "0.5.22"`）
+- **原生 FP16 视频 VAE 解码（`--quant vae-video-dec=fp16`）**：
+  - 在专业视频与换人工作区新增 `--quant vae-video-dec=fp16` 原生零量化解码支持，配套独立 FP16 3D 视频 VAE 模型条目（`minimax_h3_video_vae_fp16.safetensors`，4.8 GB）及 L1/L3 就绪门禁校验。
+- **`TAEH3` 神经网络实时预览与统一 `--preview` 模式**：
+  - 新增 `TAEH3` 9.9 MB INT8 实时多帧预览解码器目录条目（`vae_approx/`）与统一 `--preview` 模式（`auto` / `taeh3_12` / `taeh3_24` / `linear` / `off`）；选择 `auto` 时优先探测本地 `TAEH3` 权重，未安装时自动回退至零显存 `linear` 预览以避免国内联网卡顿。
+- **文本编码器量化选项与 `tela quantize` v2 混合精度参数**：
+  - 新增 `--quant text=int4` 预编译 W4A8 护栏与 `--quant text=w4a16` CPU 重打包选项，并在模型管家本地量化工具适配 `tela quantize` v2 混合精度参数（`--av-lambda`、`--keep-int8-blocks`）。
+
+### RSA-2048 + SHA-256 双层官方正版完整性与防倒卖保护
+- **密码学防篡改校验与防倒卖机制（`studio/core/integrity_guard.py`、`studio/static/js/modals/anti-resale.js`）**：
+  - 引入包含严格禁止商业倒卖条款的 `Source-Available Community License v1.1`。
+  - 新增本地 SHA-256 + 原作者 RSA-2048 公钥签名双层校验、每次启动展示的原作者与防骗【仅退款】声明弹窗（顶栏「免费正版 · panxxpan」徽章）、逐任务执行前校验门禁（`403` 拦截）以及断网/篡改不可关闭锁定告警弹窗（支持联网连接 GitHub 官方重新核对）。
+
+---
+
 ## v0.5.1（2026-12-15）
 
 ### 启动可靠性、ES 模块 MIME 加固与静态资源防缓存

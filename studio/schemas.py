@@ -166,6 +166,8 @@ class QuantizeReq(MigratedModel):
     format: str = "int4"  # int4 | nvfp4
     dst_filename: str = ""
     category: str = "diffusion_models"  # diffusion_models | text_encoders
+    av_lambda: float | None = None
+    keep_int8_blocks: str = ""
 
 
 class RefModBuildReq(MigratedModel):
@@ -192,8 +194,9 @@ class SettingsReq(MigratedModel):
     ram_budget_mode: str | None = None  # auto | custom
     ram_budget_custom_gb: float | None = None
     spill_dir: str | None = None
-    text_quant: str | None = None  # auto | int8 | int4 | w4a8 | nvfp4 | nvfp4a8
+    text_quant: str | None = None  # auto | int8 | int4 | w4a8 | w4a16 | nvfp4 | nvfp4a8 | bf16
     text_int4: bool | None = None
+    preview_mode: str | None = None  # auto | taeh3_12 | taeh3_24 | linear | off
     gpu_limit: int | None = None  # 0=off | 10..100
     comfyui_fallback: bool | None = None
     extra_models_dirs: list[str] | None = None
@@ -216,6 +219,11 @@ class SettingsReq(MigratedModel):
 
 class UpdatePrepareReq(MigratedModel):
     mirror: str | None = None
+
+
+class IntegrityVerifyReq(MigratedModel):
+    force_remote: bool = False
+    mirror: str = ""
 
 
 class UpdateRollbackReq(MigratedModel):
@@ -253,6 +261,7 @@ class AiWritePromptReq(MigratedModel):
     image_submode: str = "standard"
     facefix: bool = False
     aspect: str = ""
+    language: str = ""
 
 
 class PolishPromptReq(MigratedModel):
@@ -264,6 +273,7 @@ class PolishPromptReq(MigratedModel):
     image_submode: str = "standard"
     facefix: bool = False
     aspect: str = ""
+    language: str = ""
     blur_mode: str = "none"
     keep_bg: bool = True
     char_type: str = "realistic"
@@ -509,6 +519,7 @@ __all__ = [
     "ExtractLastFrameReq",
     "GalleryStarReq",
     "ImageGenReq",
+    "IntegrityVerifyReq",
     "LatentUpscalerMixin",
     "LlmModelsReq",
     "LlmTestReq",

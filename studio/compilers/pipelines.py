@@ -6,6 +6,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import math
 from pathlib import Path
+import re
 from typing import TYPE_CHECKING, Any
 
 from studio.compilers.media_grid import (
@@ -15,6 +16,8 @@ from studio.compilers.media_grid import (
     _analyze_video_window_safety,
     _is_audio_path,
     _is_video_path,
+    _parse_custom_size,
+    _parse_ref_item_modifiers,
     _split_ref_item_spec,
     align32,
     ceil_h3_window_frames,
@@ -65,11 +68,13 @@ from studio.compilers.specs_features import (
     _resolve_auto_text_encoder_cli,
     _resolve_effective_sampler,
     _resolve_effective_video_vae_cli,
+    _resolve_effective_video_vae_decode_cli,
     _resolve_guide_mp,
     _resolve_nested_catalog_vae,
     _validate_and_format_ref_list,
     resolve_auto_checkpoint_and_lora,
     resolve_dwd_adapter,
+    resolve_preview_cli_value,
     select_quant_and_lora_flags,
 )
 from studio.core.config_store import _fallback_model_roots, _normalize_gpu_limit, _normalize_text_quant
@@ -257,6 +262,7 @@ def _finalize_chained_upscale_commands(
     crf: int,
     pix_fmt: str,
     conflicts: list[dict[str, Any]],
+    preview_val: str = "on",
 ) -> tuple[dict[str, Any], bool, list[str], str, str]:
     """Finalizes `-o` and optional Pass-2 chained pixel-upscale command & display string."""
     stage_sizes = _compute_pipeline_stage_sizes(
@@ -299,6 +305,7 @@ def _finalize_chained_upscale_commands(
             gpu_limit=gpu_limit,
             crf=crf,
             pix_fmt=pix_fmt,
+            preview_val=preview_val,
         )
         cmd_display = (
             f"# [阶段 1/2 · 一采 + 潜空间二采 (SelfLift) → {stage_sizes['stage2_size']}]\n"
@@ -343,6 +350,220 @@ def _build_compiled_plan_envelope(
     out["has_hard_errors"] = diag.has_hard_errors
     out["has_warnings"] = diag.has_warnings
     return out
+
+
+SOURCE_SIZE_ASPECTS: frozenset[str] = frozenset({"source", "auto", "original", "原图"})
+SOURCE_SIZE_MPS: frozenset[str] = frozenset({"source", "auto", "original", "原图"})
+_IMAGE_MAX_PIXELS = 16_820_000
+_ASPECT_RATIO_MAP: dict[str, float] = {
+    "9:16": 9.0 / 16.0,
+    "3:4": 3.0 / 4.0,
+    "4:3": 4.0 / 3.0,
+    "16:9": 16.0 / 9.0,
+    "21:9": 21.0 / 9.0,
+    "1:1": 1.0,
+}
+
+
+def _step_desc_from_cmd(cmd: list[str]) -> str:
+    """Extracts human-readable step count description (`8步` / `6步(Sigmas)` / `自动步`) from a CLI cmd."""
+    tokens = [str(t) for t in (cmd or [])]
+    knots_val = ""
+    steps_val = ""
+    for idx, tok in enumerate(tokens):
+        if tok == "--knots" and idx + 1 < len(tokens):
+            knots_val = tokens[idx + 1]
+        elif tok.startswith("--knots="):
+            knots_val = tok.split("=", 1)[1]
+        elif tok == "--steps" and idx + 1 < len(tokens):
+            steps_val = tokens[idx + 1]
+        elif tok.startswith("--steps="):
+            steps_val = tok.split("=", 1)[1]
+    if knots_val:
+        parts = [p.strip() for p in knots_val.split(",") if p.strip()]
+        if len(parts) >= 2:
+            return f"{len(parts) - 1}步(Sigmas)"
+    if steps_val:
+        try:
+            n = int(float(steps_val))
+            if n > 0:
+                return f"{n}步"
+        except ValueError:
+            pass
+    return "自动步"
+
+
+def _grid_size_for_source(w: int, h: int) -> tuple[int, int]:
+    """Maps arbitrary source `(w, h)` onto nearest 32-multiple grid `<= 16_820_000` px without downscaling unless ceiling forces it."""
+    if w <= 0 or h <= 0:
+        return (1536, 2720)
+    if w % 32 == 0 and h % 32 == 0 and w >= 256 and h >= 256 and w * h <= _IMAGE_MAX_PIXELS:
+        return (w, h)
+    target_ratio = w / float(h)
+    min_scale = max(1.0, 256.0 / float(min(w, h)))
+    sw_min = int(math.ceil(w * min_scale))
+    sh_min = int(math.ceil(h * min_scale))
+    min_gw = max(256, ((sw_min + 31) // 32) * 32)
+    min_gh = max(256, ((sh_min + 31) // 32) * 32)
+    if min_gw * min_gh <= _IMAGE_MAX_PIXELS:
+        candidates: list[tuple[int, int]] = [(min_gw, min_gh)]
+        gh_for_gw = max(min_gh, align32(int(round(min_gw / target_ratio))))
+        for d in (-32, 0, 32):
+            cand_h = gh_for_gw + d
+            if cand_h >= min_gh and cand_h >= 256 and min_gw * cand_h <= _IMAGE_MAX_PIXELS:
+                candidates.append((min_gw, cand_h))
+        gw_for_gh = max(min_gw, align32(int(round(min_gh * target_ratio))))
+        for d in (-32, 0, 32):
+            cand_w = gw_for_gh + d
+            if cand_w >= min_gw and cand_w >= 256 and cand_w * min_gh <= _IMAGE_MAX_PIXELS:
+                candidates.append((cand_w, min_gh))
+        return min(
+            set(candidates),
+            key=lambda wh: (
+                abs((wh[0] / float(wh[1])) - target_ratio) / target_ratio,
+                wh[0] * wh[1],
+            ),
+        )
+
+    scale = math.sqrt(_IMAGE_MAX_PIXELS / float(w * h))
+    base_w = max(256, (int(w * scale) // 32) * 32)
+    base_h = max(256, (int(h * scale) // 32) * 32)
+    ceil_cands: list[tuple[int, int]] = []
+    for dw in (-64, -32, 0, 32, 64):
+        for dh in (-64, -32, 0, 32, 64):
+            cw = base_w + dw
+            ch = base_h + dh
+            if cw >= 256 and ch >= 256 and cw * ch <= _IMAGE_MAX_PIXELS:
+                ceil_cands.append((cw, ch))
+    if not ceil_cands:
+        cw = max(256, min(6144, (base_w // 32) * 32))
+        ch = max(256, min(6144, ((_IMAGE_MAX_PIXELS // cw) // 32) * 32))
+        return (cw, ch)
+    return min(
+        set(ceil_cands),
+        key=lambda wh: (
+            abs((wh[0] / float(wh[1])) - target_ratio) / target_ratio,
+            -(wh[0] * wh[1]),
+        ),
+    )
+
+
+def _grid_size_for_aspect_and_pixels(ratio: float, target_pixels: float) -> tuple[int, int]:
+    """Computes 32-aligned `(w, h)` matching *ratio* and *target_pixels* within `<= 16_820_000` px."""
+    safe_ratio = max(0.1, min(10.0, float(ratio or 1.0)))
+    safe_px = max(256.0 * 256.0, min(float(_IMAGE_MAX_PIXELS), float(target_pixels or 4_000_000)))
+    ideal_w = math.sqrt(safe_px * safe_ratio)
+    ideal_h = math.sqrt(safe_px / safe_ratio)
+    w0 = max(256, align32(int(round(ideal_w))))
+    h0 = max(256, align32(int(round(ideal_h))))
+    cands: list[tuple[int, int]] = []
+    for dw in (-64, -32, 0, 32, 64):
+        for dh in (-64, -32, 0, 32, 64):
+            cw = w0 + dw
+            ch = h0 + dh
+            if cw >= 256 and ch >= 256 and cw * ch <= _IMAGE_MAX_PIXELS:
+                cands.append((cw, ch))
+    if not cands:
+        cw = max(256, min(6144, (int(ideal_w) // 32) * 32))
+        ch = max(256, min(6144, ((int(_IMAGE_MAX_PIXELS) // cw) // 32) * 32))
+        return (cw, ch)
+    return min(
+        set(cands),
+        key=lambda wh: (
+            abs((wh[0] / float(wh[1])) - safe_ratio) / safe_ratio
+            + 0.35 * abs((wh[0] * wh[1]) - safe_px) / safe_px
+        ),
+    )
+
+
+def _parse_aspect_ratio_value(aspect: str) -> float:
+    raw = (aspect or "9:16").strip()
+    if raw in _ASPECT_RATIO_MAP:
+        return _ASPECT_RATIO_MAP[raw]
+    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*:\s*(\d+(?:\.\d+)?)\s*", raw)
+    if m and float(m.group(2)) > 0:
+        return float(m.group(1)) / float(m.group(2))
+    return 9.0 / 16.0
+
+
+def _parse_mp_target_pixels(mp: str) -> float:
+    raw = (mp or "4mp").strip().lower()
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(?:mp)?", raw)
+    if m:
+        val = float(m.group(1))
+        if val > 0:
+            return min(float(_IMAGE_MAX_PIXELS), val * 1_000_000.0)
+    return 4_000_000.0
+
+
+def _source_reference_dimensions(req: "ImageGenReq") -> tuple[int, int] | None:
+    """Probes `canvas_path` first, then `ref_images`, then `ref_image` to find source `(w, h)`."""
+    probe_fn = app_attr("probe_media_file", probe_media_file)
+    candidates: list[str] = []
+    canvas_p = (getattr(req, "canvas_path", "") or "").strip()
+    if canvas_p:
+        candidates.append(canvas_p)
+    for item in (getattr(req, "ref_images", None) or []):
+        s_item = str(item or "").strip()
+        if s_item:
+            candidates.append(s_item)
+    ref_img = (getattr(req, "ref_image", "") or "").strip()
+    if ref_img:
+        candidates.append(ref_img)
+
+    for raw in candidates:
+        clean_p = _parse_ref_item_modifiers(raw)["path"]
+        if not clean_p:
+            continue
+        info = probe_fn(Path(clean_p))
+        w = int(info.get("width") or 0)
+        h = int(info.get("height") or 0)
+        if w > 0 and h > 0:
+            return (w, h)
+    return None
+
+
+def resolve_image_render_size(req: "ImageGenReq") -> tuple[str, tuple[int, int] | None, bool]:
+    """Resolves image render `WxH`, probed `source_dims`, and whether to LANCZOS-resize back to source."""
+    raw_size = (getattr(req, "size", "") or "").strip()
+    explicit_sz = _parse_custom_size(raw_size, min_side=256, max_side=6144)
+    src_dims = _source_reference_dimensions(req)
+    if explicit_sz:
+        return explicit_sz, src_dims, False
+
+    canvas_p = (getattr(req, "canvas_path", "") or "").strip()
+    if canvas_p and src_dims is not None:
+        sw, sh = src_dims
+        gw, gh = _grid_size_for_source(sw, sh)
+        return f"{gw}x{gh}", src_dims, (gw != sw or gh != sh)
+
+    asp_raw = (getattr(req, "aspect", "9:16") or "9:16").strip()
+    mp_raw = str(getattr(req, "megapixels", None) or getattr(req, "mp", "4mp") or "4mp").strip()
+    asp_is_src = asp_raw.lower() in SOURCE_SIZE_ASPECTS
+    mp_is_src = mp_raw.lower() in SOURCE_SIZE_MPS
+
+    if asp_is_src and mp_is_src:
+        if src_dims is None:
+            return resolve_image_size("9:16", "4mp", ""), None, False
+        sw, sh = src_dims
+        gw, gh = _grid_size_for_source(sw, sh)
+        return f"{gw}x{gh}", src_dims, (gw != sw or gh != sh)
+
+    if asp_is_src:
+        if src_dims is None:
+            return resolve_image_size("9:16", mp_raw, ""), None, False
+        sw, sh = src_dims
+        gw, gh = _grid_size_for_aspect_and_pixels(sw / float(sh), _parse_mp_target_pixels(mp_raw))
+        return f"{gw}x{gh}", src_dims, False
+
+    if mp_is_src:
+        if src_dims is None:
+            return resolve_image_size(asp_raw, "4mp", ""), None, False
+        sw, sh = src_dims
+        gw, gh = _grid_size_for_aspect_and_pixels(_parse_aspect_ratio_value(asp_raw), float(sw * sh))
+        return f"{gw}x{gh}", src_dims, False
+
+    return resolve_image_size(asp_raw, mp_raw, raw_size), src_dims, False
 
 
 def compile_video_plan(
@@ -552,6 +773,7 @@ def compile_video_plan(
         models_dir=models_dir,
         expert_override=bool(req.expert_override),
         tela_caps=ctx.raw_doc_caps,
+        scan=scan_vid,
     )
 
     if (req.aspect or "").strip().lower() == "custom" and (tw * th) / 1_000_000.0 > 2.2:
@@ -1183,6 +1405,7 @@ def compile_video_plan(
         else _resolve_auto_text_encoder_cli(scan_vid, models_dir, text_quant, text_int4)
     )
     cli_vvae = _resolve_effective_video_vae_cli(scan_vid, models_dir)
+    cli_vvae_dec = _resolve_effective_video_vae_decode_cli(scan_vid, models_dir, req.vae_dec_quant)
     cli_avae = _resolve_nested_catalog_vae(scan_vid, "audio_vae_fp32", models_dir)
 
     srr_vid = (getattr(req, "spark_reblock_reuse", "on") or "on").strip().lower()
@@ -1240,6 +1463,7 @@ def compile_video_plan(
         cli_dwd_adapter="" if is_dub else cli_dwd,
         cli_text_encoder=cli_te,
         cli_video_vae=cli_vvae,
+        cli_video_vae_decode=cli_vvae_dec,
         cli_audio_vae=cli_avae,
         skip_auto_vram_cap=not bool(vplan["vram_budget"]),
         ram_budget_flags=ram_flags_vid,
@@ -1529,8 +1753,9 @@ def compile_video_plan(
     )
     cmd += v0521_flags_vid
     cmd += extra_tokens
+    vid_preview_val = resolve_preview_cli_value(cfg, scan_vid, tela_caps_vid)
     if "--preview" not in cmd:
-        cmd += ["--preview", "on"]
+        cmd += ["--preview", vid_preview_val]
     if submode != "shots" or is_dub:
         cmd += ["--prompt", prompt_arg]
 
@@ -1553,6 +1778,7 @@ def compile_video_plan(
         crf=int(req.crf if req.crf is not None else 16),
         pix_fmt=str(req.pix_fmt or "yuv420p"),
         conflicts=conflicts,
+        preview_val=vid_preview_val,
     )
 
     _enrich_vram_plan_policy(vplan, cmd)
@@ -1579,6 +1805,7 @@ def compile_video_plan(
             "size": target_size,
             "stage2_size": stage_sizes["stage2_size"],
             "final_size": stage_sizes["final_size"],
+            "step_desc": _step_desc_from_cmd(cmd),
             "chained_post_upscaler": chained_two_pass,
             "frames": eff_frames,
             "cfg": eff_cfg,
@@ -1733,6 +1960,7 @@ def compile_swap_plan(
         models_dir=models_dir,
         expert_override=bool(req.expert_override),
         tela_caps=ctx.raw_doc_caps,
+        scan=scan_rm,
     )
 
     if (req.aspect or "").strip().lower() == "custom" and (tw * th) / 1_000_000.0 > 2.2:
@@ -2152,6 +2380,7 @@ def compile_swap_plan(
         else _resolve_auto_text_encoder_cli(scan_rm, models_dir, text_quant, text_int4)
     )
     cli_swap_vvae = _resolve_effective_video_vae_cli(scan_rm, models_dir)
+    cli_swap_vvae_dec = _resolve_effective_video_vae_decode_cli(scan_rm, models_dir, req.vae_dec_quant)
     cli_swap_avae = _resolve_nested_catalog_vae(scan_rm, "audio_vae_fp32", models_dir)
 
     srr_swap = (getattr(req, "spark_reblock_reuse", "on") or "on").strip().lower()
@@ -2209,6 +2438,7 @@ def compile_swap_plan(
         cli_lora2_file=cli_swap_lora2,
         cli_text_encoder=cli_swap_te,
         cli_video_vae=cli_swap_vvae,
+        cli_video_vae_decode=cli_swap_vvae_dec,
         cli_audio_vae=cli_swap_avae,
         skip_auto_vram_cap=not bool(vplan["vram_budget"]),
         ram_budget_flags=ram_flags_swap,
@@ -2410,8 +2640,9 @@ def compile_swap_plan(
     )
     cmd += v0521_flags_sw
     cmd += extra_tokens
+    swap_preview_val = resolve_preview_cli_value(cfg, scan_rm, tela_caps_swap)
     if "--preview" not in cmd:
-        cmd += ["--preview", "on"]
+        cmd += ["--preview", swap_preview_val]
     cmd += ["--prompt", prompt_arg]
 
     stage_sizes_sw, chained_two_pass_sw, post_upscale_cmd_sw, stage2_tmp_path_sw, cmd_display_sw = _finalize_chained_upscale_commands(
@@ -2433,6 +2664,7 @@ def compile_swap_plan(
         crf=int(req.crf if req.crf is not None else 16),
         pix_fmt=str(req.pix_fmt or "yuv420p"),
         conflicts=conflicts,
+        preview_val=swap_preview_val,
     )
 
     _enrich_vram_plan_policy(vplan, cmd)
@@ -2454,6 +2686,7 @@ def compile_swap_plan(
             "size": target_size,
             "stage2_size": stage_sizes_sw["stage2_size"],
             "final_size": stage_sizes_sw["final_size"],
+            "step_desc": _step_desc_from_cmd(cmd),
             "chained_post_upscaler": chained_two_pass_sw,
             "frames": frames,
             "cfg": eff_cfg,
@@ -2521,7 +2754,7 @@ def compile_image_plan(
     gpu_limit = ctx.gpu_limit
     tela_caps_img, ram_flags_img = _resolve_compiler_doctor_and_caps(cfg, doc, tela_ver)
 
-    size = resolve_image_size(req.aspect, req.megapixels, req.size)
+    size, source_dims, resize_back_to_source = app_attr("resolve_image_render_size", resolve_image_render_size)(req)
     tw, th = [int(x) for x in size.split("x")]
 
     submode = (req.image_submode or "standard").strip().lower()
@@ -2592,6 +2825,7 @@ def compile_image_plan(
         models_dir=models_dir,
         expert_override=bool(req.expert_override),
         tela_caps=ctx.raw_doc_caps,
+        scan=scan_img,
     )
 
     if (req.aspect or "").strip().lower() == "custom" and (tw * th) / 1_000_000.0 > 16.8:
@@ -2605,6 +2839,24 @@ def compile_image_plan(
             fix_label="切回 9:16",
             fix_patch={"aspect": "9:16"},
             expert_override=bool(req.expert_override),
+        )
+
+    asp_low = (req.aspect or "9:16").strip().lower()
+    mp_low = (req.megapixels or "4mp").strip().lower()
+    if (
+        (asp_low in SOURCE_SIZE_ASPECTS or mp_low in SOURCE_SIZE_MPS)
+        and source_dims is None
+        and not _parse_custom_size(req.size or "", min_side=256, max_side=6144)
+    ):
+        _add_conflict(
+            conflicts,
+            cid="source_size_requires_ref",
+            layer="L1",
+            severity="error",
+            hard=True,
+            message="选择跟随原图比例/像素需要先上传一张参考图。",
+            fix_label="切回 9:16 · 4MP",
+            fix_patch={"aspect": "9:16", "megapixels": "4mp"},
         )
 
     ver_at_least = app_attr("tela_version_at_least", tela_version_at_least)
@@ -2685,6 +2937,7 @@ def compile_image_plan(
     cli_img_vvae = _resolve_effective_video_vae_cli(scan_img, models_dir)
     cli_img_avae = _resolve_nested_catalog_vae(scan_img, "audio_vae_fp32", models_dir)
 
+    extra_tokens = parse_extra_cli_args(req.extra_args)
     flags = app_attr("select_quant_and_lora_flags", select_quant_and_lora_flags)(
         final_ckpt,
         final_lora,
@@ -2707,6 +2960,7 @@ def compile_image_plan(
         cfg=float(req.cfg or 1.0),
         shift=req.shift,
         knots=valid_knots,
+        spark_mode=("on" if (tw * th) >= 7_500_000 and "--spark" not in extra_tokens else "auto"),
         text_encoder=req.text_encoder,
         is_video=False,
         explicit_vram_budget=vplan["vram_budget"],
@@ -2771,7 +3025,6 @@ def compile_image_plan(
         ):
             cmd += ["--ref", rspec]
 
-    extra_tokens = parse_extra_cli_args(req.extra_args)
     conflicts.extend(_audit_extra_cli_args(extra_tokens, gpu_cc, tela_version=tela_ver))
     upscaler_spec, upscaler_fam = _resolve_req_upscaler(
         req,
@@ -2800,7 +3053,7 @@ def compile_image_plan(
     cmd += v0521_flags_img
     cmd += extra_tokens
     if "--preview" not in cmd:
-        cmd += ["--preview", "on"]
+        cmd += ["--preview", resolve_preview_cli_value(cfg, scan_img, tela_caps_img, is_image=True)]
     cmd += ["--prompt", prompt_arg, "-o", out_path_str]
 
     _enrich_vram_plan_policy(vplan, cmd)
@@ -2835,6 +3088,9 @@ def compile_image_plan(
             "metadata_mode": v0521_eff_img["metadata_mode"],
             "refmods": [rm["spec"] for rm in refmod_entries],
             "size": size,
+            "source_size": f"{source_dims[0]}x{source_dims[1]}" if source_dims else "",
+            "resize_back_to_source": bool(resize_back_to_source),
+            "step_desc": _step_desc_from_cmd(cmd),
             "frames": 1,
             "cfg": float(req.cfg or 1.0),
             "use_window": False,
@@ -2995,7 +3251,7 @@ def compile_upscale_plan(
     conflicts.extend(_audit_extra_cli_args(extra_tokens, gpu_cc, tela_version=tela_ver))
     cmd += extra_tokens
     if "--preview" not in cmd:
-        cmd += ["--preview", "on"]
+        cmd += ["--preview", resolve_preview_cli_value(cfg, scan_up, caps_up, is_image=bool(in_raw and not is_vid_in))]
     cmd += ["-o", out_path_str]
 
     mode_cn = {"low": "最低保守", "recommended": "推荐安全", "high": "最高激进", "custom": "手动自定义"}.get(resolved_bmode, "推荐安全")
@@ -3041,9 +3297,15 @@ TASK_COMPILER_REGISTRY: dict[str, TaskCompilerProtocol] = {
 
 
 __all__ = [
+    "SOURCE_SIZE_ASPECTS",
+    "SOURCE_SIZE_MPS",
     "TASK_COMPILER_REGISTRY",
+    "_grid_size_for_source",
+    "_source_reference_dimensions",
+    "_step_desc_from_cmd",
     "compile_image_plan",
     "compile_swap_plan",
     "compile_upscale_plan",
     "compile_video_plan",
+    "resolve_image_render_size",
 ]

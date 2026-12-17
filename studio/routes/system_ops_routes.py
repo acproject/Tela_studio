@@ -12,6 +12,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 
 from studio.core.config_store import load_config, save_config
 from studio.core.context import ROOT_DIR, app_attr
+from studio.core.integrity_guard import clear_integrity_cache, verify_studio_integrity
 from studio.i18n import message, request_language
 from studio.mcp_server import DEFAULT_MCP_PORT, configure_lan_firewall_rule, generate_mcp_token
 from studio.schemas import (
@@ -19,6 +20,7 @@ from studio.schemas import (
     DeleteRefModReq,
     DownloadBundleReq,
     DownloadReq,
+    IntegrityVerifyReq,
     McpConfigReq,
     McpFirewallReq,
     NewbieSetupReq,
@@ -240,6 +242,23 @@ def api_mcp_firewall(req: McpFirewallReq) -> dict[str, Any]:
     return res
 
 
+@router.get("/api/integrity/status")
+def api_integrity_status() -> dict[str, Any]:
+    return app_attr("verify_studio_integrity", verify_studio_integrity)(trigger="status")
+
+
+@router.post("/api/integrity/verify")
+def api_integrity_verify(req: IntegrityVerifyReq | None = None) -> dict[str, Any]:
+    app_attr("clear_integrity_cache", clear_integrity_cache)()
+    force = bool(req.force_remote) if req is not None else False
+    mirror = str(req.mirror or "").strip() if req is not None else ""
+    return app_attr("verify_studio_integrity", verify_studio_integrity)(
+        trigger="manual",
+        force_remote=force,
+        update_mirror=mirror,
+    )
+
+
 __all__ = [
     "api_build_refmod",
     "api_delete_refmod",
@@ -249,6 +268,8 @@ __all__ = [
     "api_fix_all_env",
     "api_fix_cublas",
     "api_fix_ffmpeg",
+    "api_integrity_status",
+    "api_integrity_verify",
     "api_mcp_config",
     "api_mcp_firewall",
     "api_mcp_rotate_token",

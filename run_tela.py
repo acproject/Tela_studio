@@ -75,8 +75,28 @@ def _apply_staged_update() -> int:
     return int(proc.returncode)
 
 
+def _print_startup_banner() -> None:
+    try:
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+    try:
+        from studio.core.integrity_guard import format_anti_resale_banner_lines
+
+        line1, line2 = format_anti_resale_banner_lines()
+    except Exception:
+        line1 = "  [正版免费声明] 本软件由原作者 Shawll (panxxpan) 永久免费开源发布：https://github.com/panxxpan/Tela-H3-Studio"
+        line2 = "  [严正防骗警告] 严禁任何渠道收费倒卖或付费整合包！如您花钱购买，您已被骗，请立即截图申请【仅退款】并举报卖家！"
+    print("\n--------------------------------------------------------")
+    print(line1)
+    print(line2)
+    print("--------------------------------------------------------")
+
+
 def _run_supervisor(extra_args: list[str]) -> int:
     _ensure_root_path()
+    _print_startup_banner()
     env = os.environ.copy()
     env["TELA_SUPERVISED"] = "1"
     env["PYTHONUTF8"] = "1"

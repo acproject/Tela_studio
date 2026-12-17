@@ -24,9 +24,9 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 import requests
 
-STUDIO_VERSION = "0.5.1"
+STUDIO_VERSION = "0.5.3"
 RECOMMENDED_TELA_VERSION = "0.5.1"
-BEST_TELA_VERSION = "0.5.21"
+BEST_TELA_VERSION = "0.5.22"
 os.environ.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
 
 from studio.i18n import message, request_language
@@ -113,6 +113,10 @@ for _ext, _mime in (
     (".mjs", "text/javascript"),
     (".css", "text/css"),
     (".svg", "image/svg+xml"),
+    (".png", "image/png"),
+    (".jpg", "image/jpeg"),
+    (".jpeg", "image/jpeg"),
+    (".webp", "image/webp"),
     (".json", "application/json"),
     (".wav", "audio/wav"),
 ):
@@ -206,8 +210,14 @@ def main() -> None:
     url = f"http://127.0.0.1:{port}"
     cfg = load_config()
     mcp_st = _sync_mcp_server_from_config(cfg) if cfg.get("mcp_lan_enabled") else None
+    integrity_st = verify_studio_integrity(trigger="startup")
+    banner_1, banner_2 = format_anti_resale_banner_lines()
     print("\n========================================================")
     print(f"  Tela Studio v{STUDIO_VERSION} {message('console.started')} / {message('console.started', 'en')}: {url}")
+    print(banner_1)
+    print(banner_2)
+    if not integrity_st.get("ok"):
+        print(f"  [INTEGRITY WARNING] {integrity_st.get('alarm_message')}")
     if mcp_st and mcp_st.get("running"):
         for lu in (mcp_st.get("lan_urls") or [mcp_st.get("local_url")]):
             print(f"  [LAN MCP] {lu} (Bearer Token Auth)")

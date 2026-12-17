@@ -1,14 +1,18 @@
 # 上游 sfumato-ai/tela 二进制与资产（用户自行从官方 Releases 获取，严禁提交）
-bin/
-assets/
-include/
-lib/
-presets/
+/bin/
+/assets/
+/include/
+/lib/
+/presets/
 
 # 本地运行时与嵌入式 Python
 python_embeded/
 venv/
 .venv/
+
+# 完整性签名私钥（仅作者本地持有，严禁提交或打包分发）
+.keys/
+*.private.json
 
 # 本地配置、提示词库、任务历史、生成产物与缓存（可能包含用户 API Key）
 studio_config.json
@@ -34,6 +38,8 @@ __pycache__/
 *.png
 !docs/screenshots/
 !docs/screenshots/*.png
+!studio/static/assets/
+!studio/static/assets/author_avatar.png
 *.jpg
 *.jpeg
 *.webp

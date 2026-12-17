@@ -230,10 +230,13 @@ export function selectGalleryItem(item) {
   if (!syncGalleryActiveCard()) renderGallery();
 }
 
+const _UP_ALL_VIDS = ['vidUpSideOrig', 'vidUpSideOut', 'vidUpCurtOrig', 'vidUpCurtOut', 'vidUpXrayOrig', 'vidUpXrayOut'];
+const _UP_ALL_IMGS = ['imgUpSideOrig', 'imgUpSideOut', 'imgUpCurtOrig', 'imgUpCurtOut', 'imgUpXrayOrig', 'imgUpXrayOut'];
+
 const _STAGE_VIDEOS_BY_TASK = {
   swap: ['vidSwapOrig', 'vidSwapOut', 'vidCurtOrig', 'vidCurtOut', 'vidXrayOrig', 'vidXrayOut'],
   video: ['vidMainOut'],
-  upscale: ['vidUpOut'],
+  upscale: ['vidUpOut', ..._UP_ALL_VIDS],
 };
 
 export function releaseStageVideos(exceptTask = '') {
@@ -244,7 +247,7 @@ export function releaseStageVideos(exceptTask = '') {
 }
 
 export function pauseAllStageVideos() {
-  ['vidSwapOrig', 'vidSwapOut', 'vidCurtOrig', 'vidCurtOut', 'vidXrayOrig', 'vidXrayOut', 'vidMainOut', 'vidUpOut'].forEach(id => {
+  ['vidSwapOrig', 'vidSwapOut', 'vidCurtOrig', 'vidCurtOut', 'vidXrayOrig', 'vidXrayOut', 'vidMainOut', 'vidUpOut', ..._UP_ALL_VIDS].forEach(id => {
     const v = document.getElementById(id);
     if (v) { try { v.pause(); } catch {} }
   });
@@ -254,7 +257,7 @@ export function clearActiveStage() {
   pauseAllStageVideos();
   activeStageItem = null;
   releaseStageVideos('');
-  ['imgUpOut', 'imgMainOut'].forEach(id => {
+  ['imgUpOut', 'imgMainOut', ..._UP_ALL_IMGS].forEach(id => {
     const el = document.getElementById(id);
     if (!el) return;
     try { el.removeAttribute?.('src'); if ('src' in el) el.src = ''; } catch {}
@@ -265,6 +268,19 @@ export function clearActiveStage() {
   });
   renderActiveStage();
   renderGallery();
+}
+
+function _activeUpscaleCompareMode() {
+  if (!document.getElementById('up-xray-box')?.classList?.contains('hidden')) return 'xray';
+  if (!document.getElementById('up-curt-box')?.classList?.contains('hidden')) return 'curtain';
+  return 'side';
+}
+
+function _upscalePaneIds(m, isVid) {
+  const px = isVid ? 'vidUp' : 'imgUp';
+  if (m === 'xray') return [`${px}XrayOut`, `${px}XrayOrig`];
+  if (m === 'curtain') return [`${px}CurtOut`, `${px}CurtOrig`];
+  return [`${px}SideOut`, `${px}SideOrig`];
 }
 
 function _activeSwapCompareMode() {
@@ -409,25 +425,12 @@ export function renderActiveStage() {
     ['stUpMedia', 'stUpDl', 'stUpAgain', 'stUpClear'].forEach(id => document.getElementById(id)?.classList.toggle('hidden', !has));
     document.getElementById('stUpEmpty')?.classList.toggle('hidden', has);
     document.getElementById('stUpReuse')?.classList.toggle('hidden', !(has && it.meta?.params));
-    const imgUp = document.getElementById('imgUpOut');
-    const vidUp = document.getElementById('vidUpOut');
     if (has) {
-      const isVid = !/\.(png|jpe?g|webp)$/i.test(it.name || it.url || '');
       const seedTag = (it.meta?.seed != null && Number(it.meta.seed) >= 0) ? `seed=${it.meta.seed}` : '';
       document.getElementById('stUpMeta').textContent = [it.meta?.upscaler_family || '超分', `${it.meta?.scale || 2}×`, it.meta?.size || '', seedTag, it.elapsed_text || '', it.size_mb ? `${it.size_mb}MB` : ''].filter(Boolean).join(' · ');
       document.getElementById('stUpDl').href = it.url;
-      imgUp?.classList.toggle('hidden', isVid);
-      vidUp?.classList.toggle('hidden', !isVid);
-      if (isVid && vidUp) { vidUp.src = it.url; try { vidUp.pause(); } catch {} }
-      else {
-        releaseVideoEl(vidUp);
-        if (imgUp) imgUp.src = it.url;
-      }
-    } else {
-      imgUp?.classList.add('hidden');
-      vidUp?.classList.add('hidden');
-      releaseVideoEl(vidUp);
     }
+    applyUpscaleStageMode(has ? it : null);
     renderStageParamsFold('upscale', has ? it : null);
   } else {
     const has = !!(it && it.kind === 'image');
@@ -1163,6 +1166,194 @@ export function syncResetSwap() {
   });
 }
 
+export function applyUpscaleStageMode(it, modeOverride = '') {
+  const imgUp = document.getElementById('imgUpOut');
+  const vidUp = document.getElementById('vidUpOut');
+  const cmpBox = document.getElementById('up-cmp-box');
+  const has = !!(it && it.kind === 'upscale');
+  const isVid = !!(has && !/\.(png|jpe?g|webp|bmp|gif)$/i.test(it.name || it.url || ''));
+  const hasCmp = !!(has && it.source_url && cmpBox);
+  if (!hasCmp) {
+    cmpBox?.classList?.add('hidden');
+    _UP_ALL_VIDS.forEach(id => releaseVideoEl(document.getElementById(id)));
+    _UP_ALL_IMGS.forEach(id => {
+      const el = document.getElementById(id);
+      if (el) { try { el.removeAttribute?.('src'); if ('src' in el) el.src = ''; } catch {} }
+    });
+    if (!has) {
+      imgUp?.classList?.add('hidden');
+      vidUp?.classList?.add('hidden');
+      releaseVideoEl(vidUp);
+      if (imgUp) { try { imgUp.removeAttribute?.('src'); if ('src' in imgUp) imgUp.src = ''; } catch {} }
+      return;
+    }
+    imgUp?.classList?.toggle('hidden', isVid);
+    vidUp?.classList?.toggle('hidden', !isVid);
+    if (isVid && vidUp) { vidUp.src = it.url; try { vidUp.pause(); } catch {} }
+    else {
+      releaseVideoEl(vidUp);
+      if (imgUp) imgUp.src = it.url;
+    }
+    return;
+  }
+  imgUp?.classList?.add('hidden');
+  vidUp?.classList?.add('hidden');
+  releaseVideoEl(vidUp);
+  if (imgUp) { try { imgUp.removeAttribute?.('src'); if ('src' in imgUp) imgUp.src = ''; } catch {} }
+
+  cmpBox.classList.remove('hidden');
+  const m = modeOverride || _activeUpscaleCompareMode();
+  document.getElementById('upm-side')?.classList?.toggle('active', m === 'side');
+  document.getElementById('upm-curt')?.classList?.toggle('active', m === 'curtain');
+  document.getElementById('upm-xray')?.classList?.toggle('active', m === 'xray');
+  document.getElementById('up-side-box')?.classList?.toggle('hidden', m !== 'side');
+  document.getElementById('up-curt-box')?.classList?.toggle('hidden', m !== 'curtain');
+  document.getElementById('up-xray-box')?.classList?.toggle('hidden', m !== 'xray');
+  document.getElementById('upSyncVidBtns')?.classList?.toggle('hidden', !isVid);
+
+  _UP_ALL_IMGS.forEach(id => document.getElementById(id)?.classList?.toggle('hidden', isVid));
+  _UP_ALL_VIDS.forEach(id => document.getElementById(id)?.classList?.toggle('hidden', !isVid));
+
+  const nextIds = _upscalePaneIds(m, isVid);
+  _UP_ALL_VIDS.forEach(id => {
+    if (!isVid || !nextIds.includes(id)) releaseVideoEl(document.getElementById(id));
+  });
+  _UP_ALL_IMGS.forEach(id => {
+    if (isVid || !nextIds.includes(id)) {
+      const el = document.getElementById(id);
+      if (el) { try { el.removeAttribute?.('src'); if ('src' in el) el.src = ''; } catch {} }
+    }
+  });
+  const [outId, origId] = nextIds;
+  const outEl = document.getElementById(outId);
+  const origEl = document.getElementById(origId);
+  if (outEl) outEl.src = it.url;
+  if (origEl) origEl.src = it.source_url;
+  if (isVid) initUpscaleSeekSync();
+  if (m === 'xray') updateUpXrayOpacity();
+}
+
+export function initUpscaleSeekSync() {
+  [['vidUpCurtOrig', 'vidUpCurtOut'], ['vidUpXrayOrig', 'vidUpXrayOut']].forEach(([origId, outId]) => {
+    const vOrig = document.getElementById(origId);
+    const vOut = document.getElementById(outId);
+    if (!vOrig || !vOut || vOut._fullSyncBound || typeof vOut.addEventListener !== 'function') return;
+    vOut._fullSyncBound = true;
+    const syncTime = () => {
+      if (Math.abs((vOrig.currentTime || 0) - (vOut.currentTime || 0)) > 0.04) {
+        try { vOrig.currentTime = vOut.currentTime; } catch {}
+      }
+    };
+    vOut.addEventListener('play', () => { syncTime(); vOrig.play?.().catch?.(() => {}); });
+    vOut.addEventListener('pause', () => { vOrig.pause?.(); syncTime(); });
+    vOut.addEventListener('seeking', syncTime);
+    vOut.addEventListener('seeked', syncTime);
+    vOut.addEventListener('ratechange', () => { vOrig.playbackRate = vOut.playbackRate; });
+  });
+}
+
+export function setUpscaleStage(m) {
+  const it = activeStageItem && activeStageItem.kind === 'upscale' ? activeStageItem : null;
+  const isVid = !!(it && !/\.(png|jpe?g|webp|bmp|gif)$/i.test(it.name || it.url || ''));
+  const prevMode = _activeUpscaleCompareMode();
+  let curTime = 0, wasPlaying = false;
+  if (isVid) {
+    for (const id of _upscalePaneIds(prevMode, true)) {
+      const v = document.getElementById(id);
+      if (v && v.src) {
+        if (v.currentTime > 0) curTime = v.currentTime;
+        if (!v.paused && !v.ended) wasPlaying = true;
+        break;
+      }
+    }
+  }
+  pauseAllStageVideos();
+  applyUpscaleStageMode(it, m);
+  if (it && it.source_url && isVid) {
+    _upscalePaneIds(m, true).forEach(id => {
+      const v = document.getElementById(id);
+      if (!v || !v.src) return;
+      const applyPos = () => {
+        try { if (Number.isFinite(curTime)) v.currentTime = curTime; } catch {}
+        if (wasPlaying) v.play?.().catch?.(() => {});
+      };
+      if (v.readyState >= 1 || curTime <= 0) applyPos();
+      else if (typeof v.addEventListener === 'function') v.addEventListener('loadedmetadata', applyPos, { once: true });
+    });
+  }
+}
+
+export function syncPlayUpscale(play) {
+  const m = _activeUpscaleCompareMode();
+  const activeIds = _upscalePaneIds(m, true);
+  _UP_ALL_VIDS.filter(id => !activeIds.includes(id)).forEach(id => {
+    const v = document.getElementById(id);
+    if (v) { try { v.pause(); } catch {} }
+  });
+  activeIds.forEach(id => {
+    const v = document.getElementById(id);
+    if (v && v.src) { if (play) v.play?.().catch?.(() => {}); else v.pause?.(); }
+  });
+}
+
+export function syncResetUpscale() {
+  _UP_ALL_VIDS.forEach(id => {
+    const v = document.getElementById(id);
+    if (v) { try { v.pause?.(); v.currentTime = 0; } catch {} }
+  });
+}
+
+export function dragUpCurt(e) {
+  const boxEl = document.getElementById('up-curt-box');
+  if (!boxEl || typeof boxEl.getBoundingClientRect !== 'function') return;
+  const box = boxEl.getBoundingClientRect();
+  if (!box || box.width <= 0) return;
+  const isVid = !document.getElementById('vidUpCurtOut')?.classList?.contains('hidden');
+  const cy = e.touches ? e.touches[0].clientY : e.clientY;
+  if (isVid && Number.isFinite(cy) && (box.bottom - cy) < 54) return;
+  const cx = e.touches ? e.touches[0].clientX : e.clientX;
+  const p = Math.max(4, Math.min(96, ((cx - box.left) / box.width) * 100));
+  const top = document.getElementById('upCurtTop');
+  const line = document.getElementById('upCurtLine');
+  if (top?.style) top.style.clipPath = `inset(0 0 0 ${p}%)`;
+  if (line?.style) line.style.left = p + '%';
+}
+
+export function updateUpXrayOpacity(triggerEl) {
+  const root = (triggerEl && triggerEl.closest) ? triggerEl.closest('#up-xray-box') : document.getElementById('up-xray-box');
+  if (!root) return;
+  const origPct = Number(root.querySelector('#upXrayOrigRange')?.value ?? 100);
+  const outPct = Number(root.querySelector('#upXrayOutRange')?.value ?? 50);
+  ['#imgUpXrayOrig', '#vidUpXrayOrig'].forEach(sel => {
+    const el = root.querySelector(sel);
+    if (el?.style) el.style.opacity = String(origPct / 100);
+  });
+  ['#imgUpXrayOut', '#vidUpXrayOut'].forEach(sel => {
+    const el = root.querySelector(sel);
+    if (el?.style) el.style.opacity = String(outPct / 100);
+  });
+  ['#upXrayOrigVal', '#upXrayOrigCap'].forEach(sel => { const el = root.querySelector(sel); if (el) el.textContent = origPct + '%'; });
+  ['#upXrayOutVal', '#upXrayOutCap'].forEach(sel => { const el = root.querySelector(sel); if (el) el.textContent = outPct + '%'; });
+}
+
+export function resetUpXrayOpacity(which, triggerEl) {
+  const root = (triggerEl && triggerEl.closest) ? triggerEl.closest('#up-xray-box') : document.getElementById('up-xray-box');
+  if (!root) return;
+  const target = root.querySelector(which === 'orig' ? '#upXrayOrigRange' : '#upXrayOutRange');
+  if (target) target.value = which === 'orig' ? '100' : '50';
+  updateUpXrayOpacity(root);
+}
+
+export function toggleUpscaleFullscreen() {
+  const isXray = !document.getElementById('up-xray-box')?.classList?.contains('hidden');
+  const target = isXray
+    ? document.querySelector('#up-xray-box .xray-box')
+    : document.getElementById('up-curt-box');
+  if (!target) return;
+  if (document.fullscreenElement) document.exitFullscreen?.().catch?.(() => {});
+  else if (target.requestFullscreen) target.requestFullscreen().catch(() => {});
+}
+
 export async function openOutputFolder() {
   await callApiJson('/api/open-folder', { method: 'POST' }).catch(() => {});
 }
@@ -1174,5 +1365,7 @@ registerActions({
   selectGalleryByName, setGalPage, renderGallery, deleteGallery, extractLastFrameToVideo,
   handoffImage, reuseActiveStageMeta, applyMetaParamsToWorkspace, toggleSwapPip,
   toggleSwapFullscreen, initSwapSeekSync, setSwapStage, updateXrayOpacity,
-  resetXrayOpacity, dragCurt, syncPlaySwap, syncResetSwap, openOutputFolder,
+  resetXrayOpacity, dragCurt, syncPlaySwap, syncResetSwap,
+  applyUpscaleStageMode, setUpscaleStage, initUpscaleSeekSync, syncPlayUpscale, syncResetUpscale,
+  dragUpCurt, updateUpXrayOpacity, resetUpXrayOpacity, toggleUpscaleFullscreen, openOutputFolder,
 });

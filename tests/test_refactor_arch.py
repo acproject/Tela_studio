@@ -500,6 +500,7 @@ class Phase4FrontendArchitectureTests(unittest.TestCase):
             "js/core/binding-actions.js",
             "js/core/api-stream.js",
             "js/modals/system-modals.js",
+            "js/modals/anti-resale.js",
             "js/components/shared-panels.js",
             "js/components/media-prompt.js",
             "js/workspaces/image-upscale.js",
@@ -510,7 +511,7 @@ class Phase4FrontendArchitectureTests(unittest.TestCase):
         ]
         order = json.loads((js_root / "module_order.json").read_text(encoding="utf-8"))
         self.assertEqual(order, expected_order)
-        self.assertEqual(len(order), 11)
+        self.assertEqual(len(order), 12)
 
         disk_js = sorted(
             fp.relative_to(static_root).as_posix()

@@ -1,0 +1,19 @@
+{
+  "schema": "tela-studio-integrity-v1",
+  "version": "0.5.3",
+  "author": "Shawll (panxxpan)",
+  "repo": "panxxpan/Tela-H3-Studio",
+  "notice_sha256": "c9996e1dc0de12ba9ec1c0bc39b5d23da00ba925a8146b98e269c88a53929324",
+  "files": {
+    "run_tela.py": "b629add4f6b21b8f866514092b470e03a4fef9353d6ecc43488b4bb4e93357d9",
+    "启动Tela创作中台.bat": "a35c73dcba7adf644594f0ef5a32064bda11fdcc6994ced4e9281b204a4403c4",
+    "studio/STUDIO_LICENSE.txt": "453246c119200e7decb6057a303e2498ca7cfe54b63a70aab40ac340563978de",
+    "studio/core/integrity_guard.py": "dfcb21d0c10990839dfcc3dc823830276cc4d57c0f07ffc01d5f49ea7dc3fc6c",
+    "studio/updater.py": "e31fe6127ca57b7602ad9dfa631d98c566fbcf180cc515ddd59564a2736433fb",
+    "studio/static/assets/author_avatar.png": "3aeb1fa2ab8f868ccc46f5db110ca041483a94676b14fcd44e012ba354a659fc",
+    "studio/static/index.html": "28e9ebb6847c6dcce2f2b3577403b6266c23139425b342d245f12ff928ffd964",
+    "studio/static/js/modals/anti-resale.js": "58dcf4f48c6d2faac6d1841cb02968474cece6b9ea17d35921ba74c987c06dd0",
+    "studio/static/js/main.js": "ab2a4b527e570e564112afb4594d62cd9714cc1fa656b50e36996d824e2c60a7"
+  },
+  "signature_hex": "53c9b536d525d5972c69725dec62bb2b56fba85c4512961f1261099421b2e576cabb4099062ce6f6b5ecd0c7d2efd17fdf205d73ead0363681ab6c4d64591361c2a940378c5e0026aaae510c8d1dcfd1058d3ad3af3a586ae0df26efb003aca60d28b7d20417542f07a8f24282e05fd36ad8f133cf9e99938d6c02567d4d3c6ec711df401aa3bda304acfb1f19566b0a86cf13d745bc7a50843d30c3ca3dd148d65f5ea4ec4537f8a58f733781178d96aab49b6a25c5400b23aae0f3c23bab81290b5877d209ab8044d121948e7ccc072fd20208c120f9bb94d4cb227c9cba33edd25a386eb5e79911c62d29e61b1f50a2b0f5f69420b8bb845f5c003115770f"
+}

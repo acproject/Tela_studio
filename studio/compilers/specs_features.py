@@ -15,6 +15,8 @@ from studio.compilers.media_grid import (
     VIGGLE_EDIT_KNOTS,
     VIGGLE_SWAP_KNOTS,
     _format_ref_spec_with_modifiers,
+    _infer_baked_fast_default_steps,
+    _infer_is_baked_fast_ckpt,
     _infer_is_fasth3_omni,
     _is_audio_path,
     _is_video_path,
@@ -27,7 +29,7 @@ from studio.compilers.media_grid import (
     validate_knots_csv,
 )
 from studio.compilers.solver_guards import StageSizeChain, _add_conflict
-from studio.core.config_store import _normalize_gpu_limit, _normalize_text_quant
+from studio.core.config_store import _normalize_gpu_limit, _normalize_preview_mode, _normalize_text_quant
 from studio.core.context import app_attr
 from studio.core.hardware_doctor import (
     compute_tela_capabilities as _default_compute_tela_capabilities,
@@ -114,7 +116,16 @@ def resolve_auto_checkpoint_and_lora(
 
     req_lora = (requested_lora or "auto").strip()
     if req_lora == "auto_lightx2v":
-        matched = next((l["filename"] for l in loras if "fl2v_turbo_8step" in l["filename"].lower()), "")
+        if role_want == "ref2va":
+            matched = next((l["filename"] for l in loras if "ref2v_turbo_8step" in l["filename"].lower()), "")
+            if not matched:
+                matched = next((l["filename"] for l in loras if l["role"] == "ref2va" and infer_lora_family(l["filename"]) == "lightx2v"), "")
+            if not matched:
+                matched = next((l["filename"] for l in loras if "fl2v_turbo_8step" in l["filename"].lower()), "")
+        else:
+            matched = next((l["filename"] for l in loras if "fl2v_turbo_8step" in l["filename"].lower()), "")
+        if not matched:
+            matched = next((l["filename"] for l in loras if l["role"] == role_want and is_accel_lora(l["filename"])), "")
         if not matched:
             matched = next((l["filename"] for l in loras if l["role"] == "fl2va" and is_accel_lora(l["filename"])), "")
         final_lora = matched or "none"
@@ -138,16 +149,18 @@ def resolve_auto_checkpoint_and_lora(
         ckpt_low = final_ckpt.lower()
         if "image" in ckpt_low:
             final_lora = "none"
-        elif "fl2va" in ckpt_low:
+        elif ckpt_role == "fl2va":
             matched = next((l["filename"] for l in loras if "fl2v_turbo_8step" in l["filename"].lower()), "")
             if not matched:
                 matched = next((l["filename"] for l in loras if l["role"] == "fl2va" and is_accel_lora(l["filename"])), "")
             final_lora = matched or "none"
         else:
-            if prefer_role == "fl2va" and not allow_same_family_role_map:
+            if prefer_role == "fl2va" and not allow_same_family_role_map and "hybrid" not in ckpt_low:
                 final_lora = "none"
             else:
-                matched = next((l["filename"] for l in loras if l["role"] == "ref2va" and is_accel_lora(l["filename"])), "")
+                matched = next((l["filename"] for l in loras if "ref2v_turbo_8step" in l["filename"].lower()), "")
+                if not matched:
+                    matched = next((l["filename"] for l in loras if l["role"] == "ref2va" and is_accel_lora(l["filename"])), "")
                 final_lora = matched or "none"
     else:
         final_lora = req_lora
@@ -155,13 +168,31 @@ def resolve_auto_checkpoint_and_lora(
             l_role = infer_lora_role(req_lora)
             l_fam = infer_lora_family(req_lora)
             if l_role in ("fl2va", "ref2va") and l_role != role_want and l_fam in ("pika", "pika_8step", "anyflow2", "lightx2v"):
-                fam_kw = "anyflow" if l_fam == "anyflow2" else ("8step" if l_fam == "pika_8step" else ("lightx2v" if l_fam == "lightx2v" else "pika"))
-                mapped = next(
-                    (l["filename"] for l in loras if fam_kw in l["filename"].lower() and l["role"] == role_want and infer_lora_family(l["filename"]) == l_fam),
-                    "",
-                )
-                if not mapped and l_fam == "pika":
-                    mapped = next((l["filename"] for l in loras if "pika" in l["filename"].lower() and l["role"] == role_want), "")
+                if l_fam == "lightx2v":
+                    step_tag = "4step" if "4step" in req_lora.lower() else "8step"
+                    mapped = next(
+                        (
+                            l["filename"]
+                            for l in loras
+                            if step_tag in l["filename"].lower()
+                            and l["role"] == role_want
+                            and infer_lora_family(l["filename"]) == "lightx2v"
+                        ),
+                        "",
+                    )
+                    if not mapped:
+                        mapped = next(
+                            (l["filename"] for l in loras if l["role"] == role_want and infer_lora_family(l["filename"]) == "lightx2v"),
+                            "",
+                        )
+                else:
+                    fam_kw = "anyflow" if l_fam == "anyflow2" else ("8step" if l_fam == "pika_8step" else "pika")
+                    mapped = next(
+                        (l["filename"] for l in loras if fam_kw in l["filename"].lower() and l["role"] == role_want and infer_lora_family(l["filename"]) == l_fam),
+                        "",
+                    )
+                    if not mapped and l_fam == "pika":
+                        mapped = next((l["filename"] for l in loras if "pika" in l["filename"].lower() and l["role"] == role_want), "")
                 if mapped:
                     final_lora = mapped
 
@@ -214,6 +245,7 @@ _TEXT_QUANT_COMPAT_PRECISIONS: dict[str, tuple[str, ...]] = {
     "nvfp4a8": ("nvfp4", "nvfp4_awq"),
     "int4": ("w4a8",),
     "w4a8": ("w4a8",),
+    "w4a16": ("int8",),
     "int8": ("int8",),
     "bf16": ("bf16",),
 }
@@ -264,6 +296,52 @@ def _resolve_effective_video_vae_cli(scan: dict[str, Any], models_dir: str) -> s
         if any(e.get("id") == cid and e.get("installed") for e in (scan.get("catalog") or [])):
             return _resolve_nested_catalog_vae(scan, cid, models_dir)
     return ""
+
+
+def _resolve_effective_video_vae_decode_cli(
+    scan: dict[str, Any],
+    models_dir: str,
+    vae_dec_quant: str = "auto",
+) -> str:
+    """Resolves --video-vae-decode; vae-video-dec=fp16 strictly selects video_vae_fp16 only."""
+    vdq = (vae_dec_quant or "auto").strip().lower()
+    if vdq == "fp16":
+        if any(e.get("id") == "video_vae_fp16" and e.get("installed") for e in (scan.get("catalog") or [])):
+            return _resolve_nested_catalog_vae(scan, "video_vae_fp16", models_dir)
+        return ""
+    return _resolve_effective_video_vae_cli(scan, models_dir)
+
+
+def resolve_preview_cli_value(
+    cfg: dict[str, Any] | None,
+    scan: dict[str, Any] | None = None,
+    tela_caps: dict[str, Any] | None = None,
+    *,
+    is_image: bool = False,
+) -> str:
+    """Resolves unified --preview CLI value across tela < 0.5.22 and >= 0.5.22."""
+    norm_pm = app_attr("_normalize_preview_mode", _normalize_preview_mode)
+    pm = norm_pm((cfg or {}).get("preview_mode"))
+    if not (tela_caps and tela_caps.get("preview_taeh3")):
+        return "off" if pm == "off" else "on"
+
+    scan_dict = scan if isinstance(scan, dict) else {}
+    has_tae = bool(scan_dict.get("has_preview_taeh3"))
+    tae_path = str(scan_dict.get("preview_taeh3_path") or "").strip()
+    tae_fallback = bool(scan_dict.get("preview_taeh3_from_fallback"))
+    tae_base = tae_path.replace("\\", "/") if (has_tae and tae_fallback and tae_path) else "on"
+
+    if pm == "off":
+        return "off"
+    if pm == "linear":
+        return "linear"
+    if pm == "taeh3_24":
+        return tae_base if is_image else f"{tae_base}:fps=24"
+    if pm == "taeh3_12":
+        return tae_base if is_image else f"{tae_base}:fps=12"
+    if has_tae:
+        return tae_base if is_image else f"{tae_base}:fps=12"
+    return "linear"
 
 
 def resolve_dwd_adapter(
@@ -422,6 +500,7 @@ def select_quant_and_lora_flags(
     cli_dwd_adapter: str = "",
     cli_text_encoder: str = "",
     cli_video_vae: str = "",
+    cli_video_vae_decode: str | None = None,
     cli_audio_vae: str = "",
     skip_auto_vram_cap: bool = False,
     ram_budget_flags: list[str] | None = None,
@@ -461,20 +540,29 @@ def select_quant_and_lora_flags(
     eff_te = (cli_text_encoder or (text_encoder if text_encoder and text_encoder.strip() not in ("", "auto") else "")).strip()
     if eff_te:
         flags += ["--text-encoder", eff_te]
+    vdq = (vae_dec_quant or "auto").strip().lower()
     if cli_video_vae:
-        flags += ["--video-vae", cli_video_vae, "--video-vae-decode", cli_video_vae]
+        flags += ["--video-vae", cli_video_vae]
+    eff_dec_cli = (
+        str(cli_video_vae_decode).strip()
+        if cli_video_vae_decode is not None
+        else ("" if (vdq == "fp16" and "int8" in cli_video_vae.lower()) else cli_video_vae)
+    )
+    if eff_dec_cli:
+        flags += ["--video-vae-decode", eff_dec_cli]
     if cli_audio_vae:
         flags += ["--audio-vae", cli_audio_vae]
 
-    # 2. Video VAE quantization (v0.4.21: vae-video-enc=int8|fp16, vae-video-dec=int8|int8:bf16|int4 [no int4 on sm_90+])
+    # 2. Video VAE quantization (v0.4.21..v0.5.22: vae-video-enc=int8|fp16, vae-video-dec=int8|int8:bf16|int4|fp16)
     veq = (vae_enc_quant or "auto").strip().lower()
     if veq == "fp16" or (veq == "auto" and vram_policy == "quality" and vram_total_gb >= 20.0):
         flags += ["--quant", "vae-video-enc=fp16"]
     elif veq == "int8":
         flags += ["--quant", "vae-video-enc=int8"]
 
-    vdq = (vae_dec_quant or "auto").strip().lower()
-    if vdq == "int8:bf16":
+    if vdq == "fp16" and (tela_caps is None or tela_caps.get("vae_video_dec_fp16")):
+        flags += ["--quant", "vae-video-dec=fp16"]
+    elif vdq == "int8:bf16":
         flags += ["--quant", "vae-video-dec=int8:bf16"]
     elif vdq == "int4" and 0 < gpu_cc < 90:
         flags += ["--quant", "vae-video-dec=int4"]
@@ -551,6 +639,10 @@ def select_quant_and_lora_flags(
                 tela_caps is None or tela_caps.get("spark_reblock_reuse")
             ):
                 flags += ["--spark-reblock-reuse", "off"]
+    elif sm == "on":
+        flags += ["--spark", "on"]
+    elif sm == "off":
+        flags += ["--spark", "off"]
 
     # 5. Step cache (TeaCache / Taylor / Reuse)
     sc = (step_cache or "off").strip().lower()
@@ -595,9 +687,10 @@ def select_quant_and_lora_flags(
 
     eff_cfg = float(cfg) if cfg is not None else 1.0
     is_omni = _infer_is_fasth3_omni(checkpoint)
+    is_baked_fast = _infer_is_baked_fast_ckpt(checkpoint)
     if eff_cfg > 1.0:
         flags += ["--cfg", f"{eff_cfg:g}"]
-    elif samp in NATIVE_SAMPLERS or lora_low == "none" or lora_fam in ("lightx2v", "pika", "pika_8step", "anyflow2") or has_dwd or is_omni:
+    elif samp in NATIVE_SAMPLERS or lora_low == "none" or lora_fam in ("lightx2v", "pika", "pika_8step", "anyflow2") or has_dwd or is_omni or is_baked_fast:
         flags += ["--cfg", "1.0"]
 
     eff_shift = (shift or "").strip()
@@ -632,9 +725,11 @@ def select_quant_and_lora_flags(
         elif lora_fam == "pika":
             flags += ["--knots", PIKA_6STEP_KNOTS]
         elif lora_fam in ("lightx2v", "pika_8step"):
-            flags += ["--steps", "8"]
+            flags += ["--steps", "4" if (lora_fam == "lightx2v" and "4step" in lora_low) else "8"]
         elif is_omni and lora_low == "none":
             flags += ["--steps", "8"]
+        elif is_baked_fast and lora_low == "none":
+            flags += ["--steps", str(_infer_baked_fast_default_steps(checkpoint))]
         elif lora_low == "none" and "image" not in ckpt_low:
             flags += ["--steps", "25"]
 
@@ -1240,11 +1335,11 @@ def _infer_default_total_steps(
     if "anyflow2" in lr_low or fam == "anyflow2" or sp_low == "piflow" or "dwd" in lr_low:
         return 4
     if "lightx2v" in lr_low or fam == "lightx2v" or "fasth3" in ck_low:
-        return 8
+        return 4 if "4step" in lr_low else 8
     if "pika" in lr_low or fam == "pika" or "ref2va" in lr_low:
         return 6
     if lr_low in ("", "none"):
-        return 25
+        return _infer_baked_fast_default_steps(effective_ckpt) if _infer_is_baked_fast_ckpt(effective_ckpt) else 25
     return 0
 
 
@@ -2365,11 +2460,13 @@ __all__ = [
     "_resolve_default_nested_text_encoder",
     "_resolve_effective_sampler",
     "_resolve_effective_video_vae_cli",
+    "_resolve_effective_video_vae_decode_cli",
     "_resolve_guide_mp",
     "_resolve_nested_catalog_vae",
     "_resolve_quant_text_encoder_cli",
     "_validate_and_format_ref_list",
     "resolve_auto_checkpoint_and_lora",
     "resolve_dwd_adapter",
+    "resolve_preview_cli_value",
     "select_quant_and_lora_flags",
 ]

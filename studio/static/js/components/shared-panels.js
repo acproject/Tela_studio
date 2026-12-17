@@ -5,6 +5,7 @@
 
 import {
   state,
+  store,
   DEFAULT_STEP,
 } from '../core/store-schema.js';
 import {
@@ -83,7 +84,18 @@ export function enhanceSearchSelect(sel) {
   }
 
   const wrap = document.createElement('div');
-  wrap.className = 'ss-wrap';
+  const isFlexChild = !!(
+    (sel.style && sel.style.flex)
+    || sel.classList?.contains?.('extra-lora-file-sel')
+    || sel.classList?.contains?.('flex-fill-sel')
+    || (sel.parentNode?.style?.display === 'flex')
+  );
+  wrap.className = isFlexChild ? 'ss-wrap ss-flex' : 'ss-wrap';
+  if (isFlexChild && wrap.style) {
+    wrap.style.flex = '1 1 0%';
+    wrap.style.minWidth = '0';
+    wrap.style.width = 'auto';
+  }
   sel.parentNode.insertBefore(wrap, sel);
   wrap.appendChild(sel);
   sel.classList.add('ss-native-hidden');
@@ -553,16 +565,16 @@ export function renderExtraLoras(kind) {
     const curMode = String(item?.mode || 'auto');
     const strVal = item?.strength != null ? item.strength : 0.8;
     return `
-      <div style="display:flex;gap:5px;align-items:center;">
-        <select class="extra-lora-file-sel" style="flex:1;" onchange="updateExtraLora('${kind}',${idx},'file',this.value)">${optsHtml}</select>
-        <input type="number" class="mono" value="${esc(strVal)}" step="0.1" min="0" max="2.0" style="width:58px;" title="LoRA 强度" oninput="updateExtraLora('${kind}',${idx},'strength',this.value)" />
-        <select style="width:82px;" title="LoRA 挂载模式" onchange="updateExtraLora('${kind}',${idx},'mode',this.value)">
+      <div class="extra-lora-row" style="display:flex;gap:5px;align-items:center;min-width:0;max-width:100%;">
+        <select class="extra-lora-file-sel" style="flex:1 1 0%;min-width:0;" onchange="updateExtraLora('${kind}',${idx},'file',this.value)">${optsHtml}</select>
+        <input type="number" class="mono" value="${esc(strVal)}" step="0.1" min="0" max="2.0" style="width:58px;flex-shrink:0;" title="LoRA 强度" oninput="updateExtraLora('${kind}',${idx},'strength',this.value)" />
+        <select style="width:76px;flex-shrink:0;" title="LoRA 挂载模式" onchange="updateExtraLora('${kind}',${idx},'mode',this.value)">
           <option value="auto"${curMode === 'auto' ? ' selected' : ''}>auto</option>
           <option value="branch"${curMode === 'branch' ? ' selected' : ''}>branch</option>
           <option value="fold"${curMode === 'fold' ? ' selected' : ''}>fold</option>
           <option value="ref"${curMode === 'ref' ? ' selected' : ''}>ref</option>
         </select>
-        <button type="button" class="btn btn-sm" onclick="removeExtraLora('${kind}',${idx})" title="移除此 LoRA">×</button>
+        <button type="button" class="btn btn-sm" style="flex-shrink:0;" onclick="removeExtraLora('${kind}',${idx})" title="移除此 LoRA">×</button>
       </div>`;
   }).join('');
   box.querySelectorAll?.('select.extra-lora-file-sel').forEach(enhanceSearchSelect);
@@ -698,7 +710,11 @@ export function refreshCompatibilitySelects() {
 
   // L0 + version gating for Attention quant, Video VAE decode, DnA --ref-cache, and samplers
   gateSelect(['pvAttnQuant', 'psAttnQuant'], 'auto', v => v === 'fp4' && ((cc > 0 && cc < 120) || caps.attn_fp4 === false));
-  gateSelect(['pvVaeDec', 'psVaeDec'], 'int8', v => (v === 'int4' && cc >= 90) || (v === 'int8:bf16' && caps.vae_bf16 === false));
+  gateSelect(['pvVaeDec', 'psVaeDec'], 'int8', v => (
+    (v === 'int4' && cc >= 90)
+    || (v === 'int8:bf16' && caps.vae_bf16 === false)
+    || (v === 'fp16' && appStatus?.env?.doctor?.tela_exists && caps.vae_video_dec_fp16 === false)
+  ));
   gateSelect(['pvRefCache', 'psRefCache'], 'off', v => caps.ref_cache === false && v !== 'off');
   gateSelect(['pvSampler'], 'auto', v => (
     (v === 'res_multistep' && caps.res_multistep === false)
@@ -715,7 +731,25 @@ export function updateImgEngineBadge() {
   const ckpt = document.getElementById('piCkpt')?.value || 'auto';
   const isAuto = ckpt === 'auto';
   const hitsH3Img = !isInpaint && (isAuto ? !!m.has_h3_image_dit : ckpt.toLowerCase().includes('image'));
-  const hasAny = (m.available_dit || []).length > 0;
+  const dits = m.available_dit || [];
+  const loras = m.available_loras || [];
+  const hasAny = dits.length > 0;
+  const hasRef2va = dits.some(d => {
+    const fn = String(d?.filename || d || '').toLowerCase();
+    const rl = String(d?.role || '').toLowerCase();
+    return rl === 'ref2va' || fn.includes('ref2v') || fn.includes('singularity') || fn.includes('omniref') || fn.includes('fasth3');
+  });
+  const hasPika = loras.some(l => {
+    const fn = String(l?.filename || l || '').toLowerCase();
+    const fm = String(l?.family || '').toLowerCase();
+    return fn.includes('pika') || fm.startsWith('pika');
+  });
+  const hasH3Img = !!m.has_h3_image_dit || dits.some(d => String(d?.role || '').toLowerCase() === 'image' || String(d?.filename || '').toLowerCase().includes('image'));
+  const depChip = (lbl, ok, pkgId) => ok
+    ? `<span class="dep-chip ok">✓ ${lbl} 已下载</span>`
+    : `<button type="button" class="dep-chip miss" onclick="openModelsHighlight('${pkgId}')">⚠ ${lbl} 未下载 · 去下载</button>`;
+  const chipsHtml = `<div class="dep-chips">${depChip('Ref2VA', hasRef2va, 'swap')}${depChip('Pika LoRA', hasPika, 'swap')}${depChip('H3-Image', hasH3Img, 'image')}</div>`;
+
   ['bImgEngineBadge', 'pImgEngineBadge'].forEach(id => {
     const el = document.getElementById(id);
     if (!el) return;
@@ -738,18 +772,18 @@ export function updateImgEngineBadge() {
     if (!el) return;
     if (isInpaint) {
       el.style.color = 'var(--blue)';
-      el.textContent = '静帧局部重绘 / FaceFix 自动匹配 Ref2VA 底座 + Pika LoRA。';
+      el.innerHTML = `${chipsHtml}<div>静帧局部重绘 / FaceFix 自动匹配 Ref2VA 底座 + Pika LoRA；换背景建议 denoise 0.9–1.0；蒙版白=重绘、黑=锁死。</div>`;
     } else if (hitsH3Img) {
       el.style.color = 'var(--ink-3)';
-      el.innerHTML = '图像模式默认优先使用 <b>原生 H3-Image</b>（6 步极速 4–16MP）；仅在未安装 H3-Image 时才自动向下降级为视频底座出单帧。';
+      el.innerHTML = `${chipsHtml}<div>图像模式默认优先使用 <b>原生 H3-Image</b>（6 步极速 4–16MP）；仅在未安装 H3-Image 时才自动向下降级为视频底座出单帧。</div>`;
     } else if (hasAny) {
       el.style.color = 'var(--amber)';
-      el.innerHTML = isAuto
-        ? '本机未检测到原生 H3-Image，已自动向下降级为视频底座单帧模式。<a href="javascript:void(0)" style="color:var(--blue);text-decoration:underline;margin-left:6px;" onclick="openModal(\'modelsModal\')">去模型管家下载 H3-Image</a>'
-        : '当前已手动指定视频底座出单帧；如需 6 步 16MP 原生体验，请将主模型切回「自动（默认优先 H3-Image）」。';
+      el.innerHTML = chipsHtml + (isAuto
+        ? '<div>本机未检测到原生 H3-Image，已自动向下降级为视频底座单帧模式。<button type="button" class="dep-link" style="margin-left:6px;" onclick="openModelsHighlight(\'image\')">去模型管家下载 H3-Image</button></div>'
+        : '<div>当前已手动指定视频底座出单帧；如需 6 步 16MP 原生体验，请将主模型切回「自动（默认优先 H3-Image）」。</div>');
     } else {
       el.style.color = 'var(--red)';
-      el.innerHTML = '尚未安装生图底座，请打开「模型管家」勾选 16MP 超清生图（原生 H3-Image）。';
+      el.innerHTML = `${chipsHtml}<div>尚未安装生图底座，请<button type="button" class="dep-link" style="margin:0 3px;" onclick="openModelsHighlight('image')">打开「模型管家」</button>勾选 16MP 超清生图（原生 H3-Image）。</div>`;
     }
   });
 }
@@ -917,7 +951,9 @@ export function updateStepSummaries() {
   const pvSteps = Number(document.getElementById('pvSteps')?.value || 0);
   const pvKnotsRaw = (document.getElementById('pvKnots')?.value || '').trim();
   const pvKnotPts = pvKnotsRaw ? pvKnotsRaw.split(/[\s,，]+/).filter(Boolean).length : 0;
-  const pvStepTxt = pvKnotPts >= 2 ? `${pvKnotPts - 1}步(Sigmas)` : (pvSteps > 0 ? `${pvSteps}步` : '自动步');
+  const plan = store?.lastPreviewPlan || globalThis.lastPreviewPlan;
+  const effStepDesc = (task === 'video' && plan?.effective?.step_desc) ? plan.effective.step_desc : '自动步';
+  const pvStepTxt = pvKnotPts >= 2 ? `${pvKnotPts - 1}步(Sigmas)` : (pvSteps > 0 ? `${pvSteps}步` : effStepDesc);
   const pvCfg = document.getElementById('pvCfg')?.value || '1.0';
   setCardSummary('pv-4', `${pvSamp} · ${pvStepTxt} · CFG ${pvCfg}`);
   const vidPipe = _calcPipelineSizeInfo('video');
@@ -930,7 +966,8 @@ export function updateStepSummaries() {
   const imgRefsCnt = (state.image.refs || []).length;
   setCardSummary('pi-2', `${imgRefsCnt ? `参考 ${imgRefsCnt}图 · ` : ''}${state.image.prompt?.trim() ? '提示词 ✓' : '待写词'}`);
   const iSize = getActiveCanvasSize('image');
-  setCardSummary('pi-3', `${iSize ? iSize + ' · ' : ''}${state.image.aspect === 'custom' ? '自定义' : (state.image.mp || '4mp').toUpperCase()}`);
+  const imgMpLabel = state.image.aspect === 'custom' ? '自定义' : (state.image.mp === 'source' ? '原图像素' : (state.image.mp || '4mp').toUpperCase());
+  setCardSummary('pi-3', `${iSize ? iSize + ' · ' : ''}${imgMpLabel}`);
   const imgUp = _calcUpscaledSizeLabel('image');
   setCardSummary('pi-4', imgUp.enabled ? `${imgUp.engLabel} ${imgUp.scale}× → ${imgUp.outSize}` : `关闭 · ${imgUp.baseSize}`);
 
@@ -977,6 +1014,8 @@ export function setMode(m, persist = false) {
   }
   invokeAction('syncBeginnerRecipeSelect');
   invokeAction('updateBeginnerSyncBanner');
+  invokeAction('updateDialogueHint');
+  invokeAction('refreshDialogueHighlights');
   invokeAction('schedulePreview', true);
   syncLayoutStickyOffsets();
   if (persist) callApiJson('/api/settings', { method: 'POST', body: JSON.stringify({ user_ui_mode: m }) }).catch(() => {});
@@ -1003,6 +1042,8 @@ export function setTask(t) {
   if (mode === 'pro') { renderProRail(); resetSteps(t); }
   syncBatchUiFromState();
   invokeAction('updateBeginnerSyncBanner');
+  invokeAction('updateDialogueHint');
+  invokeAction('refreshDialogueHighlights');
   invokeAction('schedulePreview', true);
   syncLayoutStickyOffsets();
 }
@@ -1388,11 +1429,11 @@ export function renderDialList(kind) {
       + dials.map(d => `<option value="${esc(d.filename)}"${d.filename === curFile ? ' selected' : ''} data-i18n-skip>${esc(d.filename)}</option>`).join('');
     const stVal = item?.strength != null ? item.strength : 1.0;
     return `
-      <div style="display:flex;gap:5px;align-items:center;">
-        <select style="flex:1;" onchange="updateDialItem('${kind}',${idx},'file',this.value)">${optsHtml}</select>
-        <input type="number" class="mono" value="${esc(stVal)}" step="0.1" min="-5" max="5" style="width:58px;" title="Dial 方向强度" oninput="updateDialItem('${kind}',${idx},'strength',this.value)" />
-        <label style="display:flex;align-items:center;gap:3px;font-size:11.5px;white-space:nowrap;cursor:pointer;" title="开启 :hold 正交锁定当前特征方向"><input type="checkbox"${item?.hold ? ' checked' : ''} onchange="updateDialItem('${kind}',${idx},'hold',this.checked)" /> <span data-i18n-skip>:hold</span></label>
-        <button type="button" class="btn btn-sm" onclick="removeDialItem('${kind}',${idx})" title="移除此 Dial">×</button>
+      <div class="flex-control-row" style="display:flex;gap:5px;align-items:center;min-width:0;max-width:100%;">
+        <select class="flex-fill-sel" style="flex:1 1 0%;min-width:0;" onchange="updateDialItem('${kind}',${idx},'file',this.value)">${optsHtml}</select>
+        <input type="number" class="mono" value="${esc(stVal)}" step="0.1" min="-5" max="5" style="width:58px;flex-shrink:0;" title="Dial 方向强度" oninput="updateDialItem('${kind}',${idx},'strength',this.value)" />
+        <label style="display:flex;align-items:center;gap:3px;font-size:11.5px;white-space:nowrap;cursor:pointer;flex-shrink:0;" title="开启 :hold 正交锁定当前特征方向"><input type="checkbox"${item?.hold ? ' checked' : ''} onchange="updateDialItem('${kind}',${idx},'hold',this.checked)" /> <span data-i18n-skip>:hold</span></label>
+        <button type="button" class="btn btn-sm" style="flex-shrink:0;" onclick="removeDialItem('${kind}',${idx})" title="移除此 Dial">×</button>
       </div>`;
   }).join('');
 }
@@ -1507,6 +1548,43 @@ export function autoFixOom() {
   invokeAction('schedulePreview', true);
 }
 
+export function autoRecipeLabel() {
+  const plan = store?.lastPreviewPlan || globalThis.lastPreviewPlan;
+  const eff = plan?.effective || {};
+  const loraLow = String(eff.lora || state.video?.lora || '').toLowerCase();
+  const ckptLow = String(eff.checkpoint || '').toLowerCase();
+  const famLow = String(eff.lora_family || '').toLowerCase();
+  const roleLow = String(eff.ckpt_role || '').toLowerCase();
+  const stepDesc = (eff.step_desc && eff.step_desc !== '自动步') ? eff.step_desc : '';
+  const suffix = stepDesc ? ` · ${stepDesc}` : '';
+
+  let tag = '省心防爆';
+  if (loraLow.includes('fl2v_turbo_8step') || famLow === 'lightx2v' || loraLow.includes('lightx2v')) {
+    tag = 'LightX2V 极速8步';
+  } else if (loraLow.includes('ref2v_turbo_4step') || loraLow.includes('4step')) {
+    tag = 'Ref2V Turbo 4步';
+  } else if (loraLow.includes('ref2v_turbo_8step') || loraLow.includes('ref2v_turbo')) {
+    tag = 'Ref2V Turbo 8步';
+  } else if (loraLow.includes('anyflow') || famLow === 'anyflow2') {
+    tag = 'AnyFlow 流畅';
+  } else if (loraLow.includes('pika') || famLow.startsWith('pika')) {
+    tag = 'Pika 极速';
+  } else if (roleLow === 'ref2va' || ckptLow.includes('ref2v') || ckptLow.includes('singularity') || ckptLow.includes('omniref') || ckptLow.includes('fasth3')) {
+    tag = 'Ref2V 多参底座';
+  } else if (eff.checkpoint && eff.checkpoint !== 'auto') {
+    tag = '原生底座直出';
+  }
+  return `自动推荐（${tag}${suffix}）`;
+}
+
+export function updateAutoRecipeLabel() {
+  const sel = document.getElementById('bVidRecipe');
+  if (!sel) return;
+  const opts = Array.from(sel.options || sel.querySelectorAll?.('option') || []);
+  const first = opts.find(o => o.value === '') || opts[0];
+  if (first && first.value === '') first.textContent = autoRecipeLabel();
+}
+
 registerActions({
   renderTopHardware,
   inferLoraFamilyJs,
@@ -1522,6 +1600,8 @@ registerActions({
   populateRefmodSelects,
   refreshCompatibilitySelects,
   updateImgEngineBadge,
+  autoRecipeLabel,
+  updateAutoRecipeLabel,
   mountStage,
   renderProRail,
   stepCardsOf,

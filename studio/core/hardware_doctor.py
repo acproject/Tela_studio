@@ -1011,6 +1011,10 @@ def _probe_tela_cli_capabilities() -> dict[str, bool]:
         "slg": False,
         "refiner_residency": False,
         "metadata": False,
+        "vae_video_dec_fp16": False,
+        "text_w4a16": False,
+        "preview_taeh3": False,
+        "quantize_v2_mixed": False,
     }
     tela_exe = app_attr("TELA_EXE", DEFAULT_CONTEXT.TELA_EXE)
     bin_dir = app_attr("BIN_DIR", DEFAULT_CONTEXT.BIN_DIR)
@@ -1046,6 +1050,22 @@ def _probe_tela_cli_capabilities() -> dict[str, bool]:
         help_txt = ((proc.stdout or "") + "\n" + (proc.stderr or "")).lower()
     except Exception:
         return defaults
+    q_help_txt = ""
+    if "--keep-int8-blocks" not in help_txt and "--av-lambda" not in help_txt:
+        try:
+            q_proc = sub.run(
+                [str(tela_exe), "quantize", "--help"],
+                cwd=str(bin_dir),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=5,
+                creationflags=getattr(sub, "CREATE_NO_WINDOW", 0) if os_mod.name == "nt" else 0,
+            )
+            q_help_txt = ((q_proc.stdout or "") + "\n" + (q_proc.stderr or "")).lower()
+        except Exception:
+            q_help_txt = ""
     caps = {
         "upscaler": "--upscaler" in help_txt,
         "ram_budget": "--ram-budget" in help_txt,
@@ -1067,6 +1087,17 @@ def _probe_tela_cli_capabilities() -> dict[str, bool]:
         "slg": "--slg" in help_txt,
         "refiner_residency": "--refiner-residency" in help_txt,
         "metadata": "--metadata" in help_txt,
+        "vae_video_dec_fp16": ("vae-video-dec=int8|int8:bf16|int4|fp16" in help_txt) or (
+            "vae-video-dec" in help_txt and "fp16" in help_txt
+        ),
+        "text_w4a16": "w4a16" in help_txt,
+        "preview_taeh3": (":fps=" in help_txt) or ("taeh3" in help_txt),
+        "quantize_v2_mixed": (
+            "--keep-int8-blocks" in help_txt
+            or "--av-lambda" in help_txt
+            or "--keep-int8-blocks" in q_help_txt
+            or "--av-lambda" in q_help_txt
+        ),
     }
     with caps_lock:
         caps_cache["sig"] = sig
@@ -1105,11 +1136,16 @@ def compute_tela_capabilities(ver: str, *, probe_cli: bool = False) -> dict[str,
         "slg": False,
         "refiner_residency": False,
         "metadata": False,
+        "vae_video_dec_fp16": False,
+        "text_w4a16": False,
+        "preview_taeh3": False,
+        "quantize_v2_mixed": False,
     }
-    # Semver >= 0.5.19 / >= 0.5.20 / >= 0.5.21 implies upstream release features (unless explicit binary probe says otherwise)
+    # Semver >= 0.5.19 / >= 0.5.20 / >= 0.5.21 / >= 0.5.22 implies upstream release features (unless explicit binary probe says otherwise)
     ver_0519 = parsed is None or parsed >= (0, 5, 19) or ("dev" in (ver or "").lower() and parsed >= (0, 5, 18))
     ver_0520 = parsed is None or parsed >= (0, 5, 20) or ("dev" in (ver or "").lower() and parsed >= (0, 5, 19))
     ver_0521 = parsed is None or parsed >= (0, 5, 21) or ("dev" in (ver or "").lower() and parsed >= (0, 5, 20))
+    ver_0522 = parsed is None or parsed >= (0, 5, 22) or ("dev" in (ver or "").lower() and parsed >= (0, 5, 21))
     return {
         "ref_cache": ver_at_least(ver, (0, 4, 9)),
         "attn_fp4": ver_at_least(ver, (0, 4, 11)),
@@ -1159,6 +1195,10 @@ def compute_tela_capabilities(ver: str, *, probe_cli: bool = False) -> dict[str,
         "refiner_residency": bool(cli_caps.get("refiner_residency") or ver_0521),
         "metadata": bool(cli_caps.get("metadata") or ver_0521),
         "unpruned_adaln": bool(ver_0521),
+        "vae_video_dec_fp16": bool(cli_caps.get("vae_video_dec_fp16") or ver_0522),
+        "text_w4a16": bool(cli_caps.get("text_w4a16") or ver_0522),
+        "preview_taeh3": bool(cli_caps.get("preview_taeh3") or ver_0522),
+        "quantize_v2_mixed": bool(cli_caps.get("quantize_v2_mixed") or ver_0522),
         "recommended_version": rec_ver,
         "best_version": best_ver,
         "needs_upgrade": parsed is not None and parsed < rec,

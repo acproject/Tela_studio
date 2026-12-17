@@ -64,7 +64,10 @@ H3_SKILL_BUNDLE_FILES: frozenset[str] = frozenset({
 REQUIRED_CORE_FILES: frozenset[str] = frozenset({
     "run_tela.py",
     "studio/__init__.py",
+    "studio/STUDIO_LICENSE.txt",
     "studio/app.py",
+    "studio/core/integrity_guard.py",
+    "studio/integrity_manifest.json",
     "studio/fast_hf_downloader.py",
     "studio/h3_prompt_skill.py",
     "studio/skills/h3-prompt-writing/SKILL.md",
@@ -79,6 +82,8 @@ REQUIRED_CORE_FILES: frozenset[str] = frozenset({
     "studio/services/auto_shutdown.py",
     "studio/services/completion_notify.py",
     "studio/static/index.html",
+    "studio/static/js/modals/anti-resale.js",
+    "studio/static/assets/author_avatar.png",
     "studio/static/favicon.svg",
     "studio/static/video_done.wav",
     "studio/static/i18n.js",
@@ -94,6 +99,7 @@ FORBIDDEN_DIR_PREFIXES: tuple[str, ...] = (
     "outputs/",
     "python_embeded/",
     ".git/",
+    ".keys/",
     "__pycache__/",
     "node_modules/",
 )
@@ -219,6 +225,8 @@ def is_allowed_update_relpath(raw_name: str) -> bool:
     if any(p == "__pycache__" or p == ".git" for p in parts):
         return False
     if Path(rel).suffix.lower() in EXCLUDED_SUFFIXES:
+        return False
+    if rel.lower().endswith(".private.json"):
         return False
     if rel in FORBIDDEN_TOP_FILES:
         return False

@@ -38,6 +38,7 @@ from studio.core.config_store import (
     _norm_model_dir_key,
     _normalize_gpu_limit,
     _normalize_model_download_source,
+    _normalize_preview_mode,
     _normalize_text_quant,
     _resolve_comfy_models_dir,
     _tela_runtime_env,
@@ -719,7 +720,7 @@ def _ensure_download_sdks(download_source: str = "modelscope") -> None:
 
 
 def _is_valid_downloaded_model(file_path: Path, category: str, gpu_cc: int = 0) -> bool:
-    min_bytes = 16 if category == "dials" else 5 * 1024 * 1024
+    min_bytes = 16 if category == "dials" else (1024 * 1024 if category == "vae_approx" else 5 * 1024 * 1024)
     if not file_path.is_file() or file_path.stat().st_size < min_bytes:
         return False
     if category == "diffusion_models":
@@ -919,6 +920,8 @@ def _worker_quantize(
     category: str = "diffusion_models",
     extra_roots: list[Path] | None = None,
     cfg: dict[str, Any] | None = None,
+    av_lambda: float | None = None,
+    keep_int8_blocks: str = "",
 ) -> dict[str, Any]:
     tasks = app_attr("TASKS", None)
     tela_exe = app_attr("TELA_EXE", TELA_EXE)
@@ -973,6 +976,14 @@ def _worker_quantize(
         "-o",
         str(dst_path),
     ]
+    tela_ver_q = app_attr("get_tela_version", get_tela_version)()
+    caps_q = app_attr("compute_tela_capabilities", compute_tela_capabilities)(tela_ver_q)
+    if caps_q.get("quantize_v2_mixed"):
+        if av_lambda is not None and math.isfinite(float(av_lambda)):
+            cmd += ["--av-lambda", f"{float(av_lambda):g}"]
+        kib = (keep_int8_blocks or "").strip()
+        if kib:
+            cmd += ["--keep-int8-blocks", kib]
     tasks.log(f"执行本机 {qfmt.upper()} 权重压制 ({cat_sub})：{src_ckpt} -> {final_name}")
     rc = tasks.run_cmd(cmd, env=env_fn(cfg if isinstance(cfg, dict) else load_cfg_fn()))
     if rc != 0 or not dst_path.is_file():
@@ -1658,6 +1669,11 @@ def save_settings_service(req: SettingsReq) -> dict[str, Any]:
     elif req.text_int4 is not None:
         cfg["text_int4"] = bool(req.text_int4)
         cfg["text_quant"] = "int4" if cfg["text_int4"] else "auto"
+    if req.preview_mode is not None:
+        raw_pm = str(req.preview_mode or "").strip().lower()
+        if raw_pm not in ("auto", "taeh3_12", "taeh3_24", "linear", "off"):
+            raise HTTPException(status_code=400, detail="无效的预览解码模式 (preview_mode)")
+        cfg["preview_mode"] = _normalize_preview_mode(raw_pm)
     if req.gpu_limit is not None:
         cfg["gpu_limit"] = _normalize_gpu_limit(req.gpu_limit)
     if req.comfyui_fallback is not None:
@@ -1996,6 +2012,8 @@ def start_quantize_service(req: QuantizeReq) -> dict[str, Any]:
     doc = app_attr("run_tela_doctor", run_tela_doctor)(cfg["models_dir"])
     if qfmt == "nvfp4" and doc["gpu_cc"] > 0 and doc["gpu_cc"] < 120:
         raise HTTPException(status_code=400, detail=f"NVFP4 仅支持 RTX 50 系 (sm_120+)，当前显卡为 sm_{doc['gpu_cc']}，请选择 INT4。")
+    if req.av_lambda is not None and not math.isfinite(float(req.av_lambda)):
+        raise HTTPException(status_code=400, detail="av_lambda 必须是有效数字")
     dst_name = req.dst_filename.strip() or _auto_quant_dst_name(req.src_checkpoint, qfmt)
     tasks = app_attr("TASKS", None)
     tasks.start_task(
@@ -2011,6 +2029,8 @@ def start_quantize_service(req: QuantizeReq) -> dict[str, Any]:
         cat,
         app_attr("_fallback_model_roots", _fallback_model_roots)(cfg, doc),
         cfg,
+        req.av_lambda,
+        str(req.keep_int8_blocks or "").strip(),
     )
     return {"ok": True, "dst_filename": dst_name, "category": cat}
 

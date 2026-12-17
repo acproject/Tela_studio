@@ -19,7 +19,17 @@ export async function apiJson(url, opts = {}) {
     ...opts
   });
   const data = await resp.json().catch(() => ({}));
-  if (!resp.ok) throw new Error(data.detail || `请求失败 (${resp.status})`);
+  if (!resp.ok) {
+    const detail = data?.detail;
+    if (resp.status === 403 && detail && typeof detail === 'object' && (detail.code === 'integrity_failed' || detail.integrity)) {
+      try { globalThis.showIntegrityAlarmModal?.(detail.integrity || detail); } catch {}
+      throw new Error(detail.message || detail.integrity?.alarm_message || '正版完整性校验未通过，已拒绝运行');
+    }
+    const msg = (detail && typeof detail === 'object')
+      ? (detail.message || detail.error || JSON.stringify(detail))
+      : (detail || `请求失败 (${resp.status})`);
+    throw new Error(msg);
+  }
   return data;
 }
 

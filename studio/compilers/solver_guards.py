@@ -12,6 +12,7 @@ from typing import Any, Protocol
 from studio.compilers.media_grid import (
     PIKA_6STEP_KNOTS,
     VALID_SAMPLERS,
+    _infer_is_baked_fast_ckpt,
     _infer_is_fasth3_omni,
     compute_window_for_beats,
     count_h3_windows,
@@ -754,6 +755,8 @@ _READINESS_CONFLICTS = {
     "controlnet_requires_0520", "dial_requires_0520",
     "dub_requires_tela_0521", "extend_requires_tela_0521",
     "guidance_requires_tela_0521", "slg_requires_tela_0521",
+    "vae_dec_fp16_requires_0522", "vae_dec_fp16_missing_weights",
+    "text_w4a16_requires_0522", "text_int4_missing_prebuilt_0522",
     "attn_fp8_requires_ada",
 }
 
@@ -801,6 +804,7 @@ def _validate_l0_l2_l3_common(
     models_dir: str,
     expert_override: bool,
     tela_caps: dict[str, Any] | None = None,
+    scan: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], str]:
     """Runs L0/L1/L2/L3 priority checks shared across Video, Swap, and Image."""
     conflicts: list[dict[str, Any]] = []
@@ -936,6 +940,15 @@ def _validate_l0_l2_l3_common(
             fix_label="注意力精度切回自动",
             fix_patch={"attn_quant": "auto"},
         )
+    eff_caps = tela_caps if isinstance(tela_caps, dict) else compute_tela_capabilities(tela_version, probe_cli=True)
+    eff_scan: dict[str, Any]
+    if isinstance(scan, dict):
+        eff_scan = scan
+    elif models_dir and Path(models_dir).is_dir():
+        eff_scan = scan_fn(Path(models_dir), gpu_cc=gpu_cc, tela_version=tela_version)
+    else:
+        eff_scan = {}
+
     eff_tq = app_attr("_normalize_text_quant", _normalize_text_quant)(text_quant)
     ampere_te_nvfp4_ok = eff_tq == "nvfp4" and ver_at_least(tela_version, (0, 5, 11)) and gpu_cc >= 86
     if eff_tq in ("nvfp4", "nvfp4a8") and 0 < gpu_cc < 120 and not ampere_te_nvfp4_ok:
@@ -949,6 +962,37 @@ def _validate_l0_l2_l3_common(
                 f"文本编码器量化 `text={eff_tq}` 需 RTX 50 系 (sm_120+){'，或升级 tela v0.5.11+ 以在 RTX 30/40 系 (sm_86+) 运行 NVFP4-AWQ' if eff_tq == 'nvfp4' else ''}，当前显卡为 sm_{gpu_cc}，请在设置切换 auto / w4a8 / int4。"
             ),
         )
+    elif eff_tq == "w4a16" and not eff_caps.get("text_w4a16"):
+        _add_conflict(
+            conflicts,
+            cid="text_w4a16_requires_0522",
+            layer="L0",
+            severity="error",
+            hard=True,
+            message=f"文本编码器量化 `text=w4a16` 需 tela v0.5.22+（当前为 tela {tela_version or '未知'}），请升级 bin/tela.exe 或切换 auto / int4。",
+            fix_label="文本量化切回 auto",
+            fix_patch={"text_quant": "auto"},
+        )
+    elif eff_tq in ("int4", "w4a8") and eff_caps.get("text_w4a16"):
+        avail_tes = eff_scan.get("available_text_encoders") or []
+        cat_entries_te = eff_scan.get("catalog") or []
+        has_prebuilt_w4a8 = any(str(te.get("precision") or "").lower() == "w4a8" for te in avail_tes)
+        int8_cat_on = any(e.get("id") == "qwen3vl_int8" and e.get("installed") for e in cat_entries_te)
+        int4_cat_off = any(e.get("id") == "qwen3vl_int4" and not e.get("installed") for e in cat_entries_te)
+        if (bool(avail_tes) and not has_prebuilt_w4a8) or (int8_cat_on and int4_cat_off):
+            _add_conflict(
+                conflicts,
+                cid="text_int4_missing_prebuilt_0522",
+                layer="L1",
+                severity="error",
+                hard=True,
+                message=(
+                    f"tela v0.5.22+ 中 `--quant text={eff_tq}` 严格路由到预量化文件 `qwen3vl_32b_minimax_h3_int4.safetensors` (14.7 GB)，"
+                    "缺失时引擎会直接报错退出。请在『模型管家』下载 `qwen3vl_int4`，或在设置切换为 `auto` / `w4a16`（使用已有 INT8 权重的 CPU 实时重排）。"
+                ),
+                fix_label="文本量化切为 auto",
+                fix_patch={"text_quant": "auto"},
+            )
 
     vdq_low = (vae_dec_quant or "").strip().lower()
     if vdq_low == "int4" and gpu_cc >= 90:
@@ -973,6 +1017,31 @@ def _validate_l0_l2_l3_common(
             fix_label="VAE 解码切为 int8",
             fix_patch={"vae_dec_quant": "int8"},
         )
+    elif vdq_low == "fp16":
+        if not eff_caps.get("vae_video_dec_fp16"):
+            _add_conflict(
+                conflicts,
+                cid="vae_dec_fp16_requires_0522",
+                layer="L0",
+                severity="error",
+                hard=True,
+                message=f"`vae-video-dec=fp16` 原生无损解码需 tela v0.5.22+（当前为 tela {tela_version or '未知'}），请升级 bin/tela.exe 或切回默认 `int8`。",
+                fix_label="VAE 解码切为 int8",
+                fix_patch={"vae_dec_quant": "int8"},
+            )
+        else:
+            cat_entries_vae = eff_scan.get("catalog") or []
+            if cat_entries_vae and not any(e.get("id") == "video_vae_fp16" and e.get("installed") for e in cat_entries_vae):
+                _add_conflict(
+                    conflicts,
+                    cid="vae_dec_fp16_missing_weights",
+                    layer="L1",
+                    severity="error",
+                    hard=True,
+                    message="`vae-video-dec=fp16` 原生无损解码需安装 `minimax_h3_video_vae_fp16.safetensors` (4.8 GB)，请在『模型管家』下载或切回默认 `int8`。",
+                    fix_label="VAE 解码切为 int8",
+                    fix_patch={"vae_dec_quant": "int8"},
+                )
 
     rc_low = (ref_cache or "off").strip().lower()
     if rc_low not in ("", "off") and not ver_at_least(tela_version, (0, 4, 9)):
@@ -1364,18 +1433,19 @@ def _validate_l0_l2_l3_common(
                     fix_patch={"step_cache": "off"},
                 )
         elif lora_fam == "lightx2v":
-            if valid_knots or samp_low in ("lcm", "piflow") or (steps > 0 and steps != 8):
+            lx_target = 4 if "4step" in (effective_lora or "").lower() else 8
+            if valid_knots or samp_low in ("lcm", "piflow") or (steps > 0 and steps != lx_target):
                 _add_conflict(
                     conflicts,
                     cid="lightx2v_sampling_conflict",
                     layer="L3",
                     severity="error",
                     hard=False,
-                    message="LightX2V 8 步 LoRA 需配合 `euler + 8 步 + Shift 6/3`（残留手动 Sigmas 会吞掉 Shift 并错配步数）。",
-                    fix_label="一键对齐 LightX2V 8步",
+                    message=f"LightX2V {lx_target} 步 LoRA 需配合 `euler + {lx_target} 步 + Shift 6/3`（残留手动 Sigmas 会吞掉 Shift 并错配步数）。",
+                    fix_label=f"一键对齐 LightX2V {lx_target}步",
                     fix_patch={
                         "sampler": "euler",
-                        "steps": 8,
+                        "steps": lx_target,
                         "knots": "",
                         "shift": "6/3",
                         "cfg": 1.0,
@@ -1393,7 +1463,7 @@ def _validate_l0_l2_l3_common(
                     layer="L3",
                     severity="error",
                     hard=False,
-                    message="LightX2V 8 步蒸馏 LoRA 要求 CFG=1.0，拉高 CFG 会画质崩坏且耗时翻倍。",
+                    message=f"LightX2V {lx_target} 步蒸馏 LoRA 要求 CFG=1.0，拉高 CFG 会画质崩坏且耗时翻倍。",
                     fix_label="CFG 归 1.0",
                     fix_patch={"cfg": 1.0},
                     expert_override=expert_override,
@@ -1405,7 +1475,7 @@ def _validate_l0_l2_l3_common(
                     layer="L3",
                     severity="warn",
                     hard=False,
-                    message="8 步蒸馏流不建议叠加 TeaCache 跳步，易产生闪烁残影。",
+                    message=f"{lx_target} 步蒸馏流不建议叠加 TeaCache 跳步，易产生闪烁残影。",
                     fix_label="关闭 TeaCache",
                     fix_patch={"step_cache": "off"},
                 )
@@ -1434,7 +1504,10 @@ def _validate_l0_l2_l3_common(
                     expert_override=expert_override,
                 )
         elif lora_fam == "none":
-            if samp_low in ("lcm", "piflow"):
+            is_baked_fast = _infer_is_baked_fast_ckpt(effective_ckpt)
+            if samp_low in ("lcm", "piflow") and not (
+                is_baked_fast and samp_low == "lcm" and "pika" in (effective_ckpt or "").lower()
+            ):
                 _add_conflict(
                     conflicts,
                     cid="native_wrong_sampler",
@@ -1446,7 +1519,7 @@ def _validate_l0_l2_l3_common(
                     fix_patch={"sampler": "euler"},
                     expert_override=expert_override,
                 )
-            if not is_omni and ((valid_knots and knot_steps <= 8) or (not valid_knots and 0 < steps < 10)):
+            if not is_omni and not is_baked_fast and ((valid_knots and knot_steps <= 8) or (not valid_knots and 0 < steps < 10)):
                 _add_conflict(
                     conflicts,
                     cid="native_too_few_steps",
@@ -1485,6 +1558,7 @@ def _build_chained_post_upscale_cmd(
     gpu_limit: int,
     crf: int,
     pix_fmt: str,
+    preview_val: str = "on",
 ) -> list[str]:
     """Builds Pass 2 standalone pixel upscaler command executed after Pass 1 latent upscaling."""
     tela_exe = app_attr("TELA_EXE", TELA_EXE)
@@ -1510,7 +1584,7 @@ def _build_chained_post_upscale_cmd(
     pf = (pix_fmt or "yuv420p").strip().lower()
     if pf in ("yuv420p", "yuv444p") and pf != "yuv420p":
         cmd += ["--pix-fmt", pf]
-    cmd += ["--preview", "on", "-o", final_out_str]
+    cmd += ["--preview", preview_val or "on", "-o", final_out_str]
     return cmd
 
 

@@ -30,25 +30,49 @@ VIDEO_SIZE_MAP: dict[str, dict[str, str]] = {
     "2.0": {"16:9": "1888x1056", "21:9": "2144x928", "9:16": "1056x1888", "4:3": "1632x1216", "3:4": "1216x1632", "1:1": "1408x1408"},
 }
 
-# Corrected standard still-image resolution grid (true 9:16, 3:4, 4:3, 16:9, 21:9, 1:1 up to 16MP)
+# Corrected standard still-image resolution grid (true 9:16, 3:4, 4:3, 16:9, 21:9, 1:1 from 1MP up to 16MP)
 IMAGE_SIZE_MAP: dict[tuple[str, str], str] = {
+    ("9:16", "1mp"): "736x1312",
+    ("9:16", "2mp"): "1088x1920",
     ("9:16", "4mp"): "1536x2720",
+    ("9:16", "6mp"): "1856x3296",
     ("9:16", "8mp"): "2144x3808",
+    ("9:16", "12mp"): "2592x4608",
     ("9:16", "16mp"): "3072x5440",
+    ("3:4", "1mp"): "864x1152",
+    ("3:4", "2mp"): "1248x1664",
     ("3:4", "4mp"): "1728x2304",
+    ("3:4", "6mp"): "2112x2816",
     ("3:4", "8mp"): "2432x3264",
+    ("3:4", "12mp"): "3008x4000",
     ("3:4", "16mp"): "3456x4608",
+    ("4:3", "1mp"): "1152x864",
+    ("4:3", "2mp"): "1664x1248",
     ("4:3", "4mp"): "2304x1728",
+    ("4:3", "6mp"): "2816x2112",
     ("4:3", "8mp"): "3264x2432",
+    ("4:3", "12mp"): "4000x3008",
     ("4:3", "16mp"): "4608x3456",
+    ("16:9", "1mp"): "1312x736",
+    ("16:9", "2mp"): "1920x1088",
     ("16:9", "4mp"): "2560x1440",
+    ("16:9", "6mp"): "3296x1856",
     ("16:9", "8mp"): "3840x2176",
+    ("16:9", "12mp"): "4608x2592",
     ("16:9", "16mp"): "5120x2880",
+    ("21:9", "1mp"): "1536x672",
+    ("21:9", "2mp"): "2176x928",
     ("21:9", "4mp"): "3040x1312",
+    ("21:9", "6mp"): "3744x1600",
     ("21:9", "8mp"): "4320x1856",
+    ("21:9", "12mp"): "5280x2272",
     ("21:9", "16mp"): "6112x2624",
+    ("1:1", "1mp"): "1024x1024",
+    ("1:1", "2mp"): "1408x1408",
     ("1:1", "4mp"): "2048x2048",
+    ("1:1", "6mp"): "2464x2464",
     ("1:1", "8mp"): "2816x2816",
+    ("1:1", "12mp"): "3456x3456",
     ("1:1", "16mp"): "4096x4096",
 }
 
@@ -624,6 +648,50 @@ def _infer_is_fasth3_omni(ckpt: str) -> bool:
     return "fasth3" in low or "omniref" in low
 
 
+_BAKED_FAST_CKPT_TAGS: tuple[str, ...] = (
+    "fasth3",
+    "fast_h3",
+    "fast-h3",
+    "pdd",
+    "turbo",
+    "pika",
+    "4step",
+    "4_step",
+    "4-step",
+    "6step",
+    "6_step",
+    "6-step",
+    "8step",
+    "8_step",
+    "8-step",
+    "distill",
+    "anyflow",
+    "pi15",
+)
+
+
+def _infer_is_baked_fast_ckpt(ckpt: str) -> bool:
+    """Matches tela v0.5.22 k_fast_tags for baked distilled/turbo video checkpoints (excluding H3-Image)."""
+    low = (ckpt or "").strip().lower()
+    if not low or "image" in low:
+        return False
+    return any(tag in low for tag in _BAKED_FAST_CKPT_TAGS)
+
+
+def _infer_baked_fast_default_steps(ckpt: str) -> int:
+    """Infers default step count (4 / 6 / 8) for baked distilled/turbo checkpoints."""
+    low = (ckpt or "").strip().lower()
+    if any(t in low for t in ("4step", "4_step", "4-step", "anyflow", "pi15")):
+        return 4
+    if any(t in low for t in ("6step", "6_step", "6-step")):
+        return 6
+    if any(t in low for t in ("8step", "8_step", "8-step")):
+        return 8
+    if any(t in low for t in ("pika", "pdd")):
+        return 6
+    return 8
+
+
 _PIN_NONE_TOKENS = {"none", "off", "-", "x"}
 
 
@@ -753,6 +821,21 @@ def _is_audio_path(p: str) -> bool:
     return Path(clean_p).suffix.lower() in (".wav", ".mp3", ".m4a", ".flac", ".ogg")
 
 
+_H3_REF2V_TURBO4_LEGACY = "ref2v_turbo_4step_v0.1"
+_H3_TURBO_ACCEL_RE = re.compile(r"(?:ref2v|fl2v)[_-]turbo(?:[_-](?:fusion|\w+))?[_-]\d+step")
+
+
+def _is_lightx2v_lora(lora: str) -> bool:
+    low = (lora or "").strip().lower()
+    if not low or low in ("none", "auto"):
+        return False
+    return (
+        "lightx2v" in low
+        or _H3_REF2V_TURBO4_LEGACY in low
+        or bool(_H3_TURBO_ACCEL_RE.search(low))
+    )
+
+
 def infer_lora_family(lora: str) -> str:
     low = (lora or "").strip().lower()
     if low in ("", "none", "auto"):
@@ -763,7 +846,7 @@ def infer_lora_family(lora: str) -> str:
         return "dwd"
     if "anyflow" in low:
         return "anyflow2"
-    if "fl2v_turbo_8step" in low or "lightx2v" in low:
+    if _is_lightx2v_lora(low):
         return "lightx2v"
     if "pika" in low:
         return "pika_8step" if "8step" in low else "pika"
@@ -800,10 +883,10 @@ def infer_lora_role(lora: str) -> str:
         return "codecopsd"
     if "dwd" in low or "pi_h3" in low:
         return "dwd_adapter"
-    if "fl2v" in low or ("anyflow" in low and "t2v" in low):
-        return "fl2va"
     if "ref2v" in low:
         return "ref2va"
+    if "fl2v" in low or ("anyflow" in low and "t2v" in low):
+        return "fl2va"
     return "any"
 
 
@@ -841,9 +924,11 @@ def resolve_video_size(aspect: str, mp: str, fallback_size: str = "") -> str:
 
 
 def resolve_image_size(aspect: str, megapixels: str, fallback_size: str = "") -> str:
-    """Resolves official still image aspect x MP or custom WxH to 32-aligned WxH."""
+    """Resolves official still image aspect x MP (1mp..16mp) or custom WxH to 32-aligned WxH."""
     asp_key = (aspect or "9:16").strip()
     mp_key = (megapixels or "4mp").strip().lower()
+    if mp_key.isdigit() and f"{mp_key}mp" in ("1mp", "2mp", "4mp", "6mp", "8mp", "12mp", "16mp"):
+        mp_key = f"{mp_key}mp"
     if asp_key.lower() == "custom" or mp_key == "custom":
         custom_sz = _parse_custom_size(fallback_size, min_side=256, max_side=6144)
         if custom_sz:
@@ -1030,6 +1115,9 @@ __all__ = [
     "VIGGLE_EDIT_KNOTS",
     "VIGGLE_SWAP_KNOTS",
     "_ACCEL_LORA_FAMILIES",
+    "_BAKED_FAST_CKPT_TAGS",
+    "_H3_REF2V_TURBO4_LEGACY",
+    "_H3_TURBO_ACCEL_RE",
     "_IMAGE_EXTS",
     "_MEDIA_SIZE_TAG_RE",
     "_PIN_NONE_TOKENS",
@@ -1041,8 +1129,11 @@ __all__ = [
     "_classify_aspect_for_dimensions",
     "_detect_requested_window_beats",
     "_format_ref_spec_with_modifiers",
+    "_infer_baked_fast_default_steps",
+    "_infer_is_baked_fast_ckpt",
     "_infer_is_fasth3_omni",
     "_is_audio_path",
+    "_is_lightx2v_lora",
     "_is_video_path",
     "_pad_video_tail_frames",
     "_parse_custom_size",

@@ -10,6 +10,7 @@ import {
   registerActions,
   invokeAction,
   getActiveCanvasSize,
+  refreshResolutionLabels,
   _refreshCustomSizeUi,
   buildThumbUrl,
 } from '../core/binding-actions.js';
@@ -47,16 +48,29 @@ export function setImgSubmode(sub) {
 }
 
 export function syncImgField(field, val) {
-  if (field === 'prompt') { state.image.prompt = val; document.getElementById('bImgPrompt').value = val; document.getElementById('pImgPrompt').value = val; }
-  if (field === 'aspect') { state.image.aspect = val; document.getElementById('bImgAspect').value = val; document.getElementById('pImgAspect').value = val; }
-  if (field === 'mp') { state.image.mp = val; document.getElementById('bImgMp').value = val; document.getElementById('pImgMp').value = val; }
+  if (field === 'prompt') {
+    const txt = String(val ?? '');
+    state.image.prompt = txt;
+    ['bImgPrompt', 'pImgPrompt'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el && el.value !== txt) el.value = txt;
+    });
+  }
+  if (field === 'aspect') {
+    state.image.aspect = val;
+    ['bImgAspect', 'pImgAspect'].forEach(id => { const el = document.getElementById(id); if (el && el.value !== val) el.value = val; });
+  }
+  if (field === 'mp') {
+    state.image.mp = val;
+    ['bImgMp', 'pImgMp'].forEach(id => { const el = document.getElementById(id); if (el && el.value !== val) el.value = val; });
+  }
   if (field === 'lora') {
     state.image.lora = val;
-    document.getElementById('bImgLora').value = val;
-    document.getElementById('piLora').value = val;
+    const bL = document.getElementById('bImgLora'); if (bL) bL.value = val;
+    const pL = document.getElementById('piLora'); if (pL) pL.value = val;
     syncSearchSelect('bImgLora');
     syncSearchSelect('piLora');
-    document.getElementById('bImgLoraStr').classList.toggle('hidden', val === 'none');
+    document.getElementById('bImgLoraStr')?.classList?.toggle('hidden', val === 'none');
   }
   if (field === 'loraStr') {
     const raw = String(val ?? '').trim();
@@ -76,9 +90,22 @@ export function syncImgField(field, val) {
     if (pCm && pCm.value !== cm) pCm.value = cm;
   }
 
+  const isSource = state.image.aspect === 'source' || state.image.mp === 'source';
   const sz = getActiveCanvasSize('image');
-  document.getElementById('bImgSizePill').textContent = sz;
-  document.getElementById('pImgSizePill').textContent = `${state.image.aspect === 'custom' ? '自定义' : `${state.image.aspect} · ${state.image.mp.toUpperCase()}`} (${sz})`;
+  const bPill = document.getElementById('bImgSizePill');
+  const pPill = document.getElementById('pImgSizePill');
+  if (bPill) bPill.textContent = sz;
+  if (pPill) {
+    if (state.image.aspect === 'custom') pPill.textContent = `自定义 (${sz})`;
+    else if (isSource) {
+      const aLbl = state.image.aspect === 'source' ? '原图比例' : state.image.aspect;
+      const mLbl = state.image.mp === 'source' ? '原图像素' : String(state.image.mp || '4mp').toUpperCase();
+      pPill.textContent = `${aLbl} · ${mLbl} (${sz})`;
+    } else {
+      pPill.textContent = `${state.image.aspect} · ${String(state.image.mp || '4mp').toUpperCase()} (${sz})`;
+    }
+  }
+  refreshResolutionLabels();
   _refreshCustomSizeUi('image');
   _refreshChainedUpscaleUi('image');
   invokeAction('schedulePreview');
@@ -157,14 +184,15 @@ export async function aiImagePrompt(btn) {
     const submode = state.image.submode || 'standard';
     const facefix = !!state.image.facefix;
     const aspect = state.image.aspect || '';
+    const lang = i18n?.language || '';
     const res = state.image.refs.length > 0
       ? await callApiJson('/api/ai-write-prompt', {
           method: 'POST',
-          body: JSON.stringify({ mode: 'image', images: state.image.refs.map(x => x.path), user_text: state.image.prompt, image_submode: submode, facefix, aspect })
+          body: JSON.stringify({ mode: 'image', images: state.image.refs.map(x => x.path), user_text: state.image.prompt, image_submode: submode, facefix, aspect, language: lang })
         })
       : await callApiJson('/api/polish-prompt', {
           method: 'POST',
-          body: JSON.stringify({ mode: 'image', raw_text: state.image.prompt, image_submode: submode, facefix, aspect })
+          body: JSON.stringify({ mode: 'image', raw_text: state.image.prompt, image_submode: submode, facefix, aspect, language: lang })
         });
     syncImgField('prompt', res.prompt);
     captureDraftPrompt('image', res.prompt);

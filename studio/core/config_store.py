@@ -291,7 +291,12 @@ def _normalize_extra_models_dirs(raw_dirs: Any, primary_models_dir: str = "") ->
 
 def _normalize_text_quant(raw: str) -> str:
     val = (raw or "auto").strip().lower()
-    return val if val in ("auto", "int8", "int4", "w4a8", "nvfp4", "nvfp4a8") else "auto"
+    return val if val in ("auto", "int8", "int4", "w4a8", "w4a16", "nvfp4", "nvfp4a8", "bf16") else "auto"
+
+
+def _normalize_preview_mode(raw: Any) -> str:
+    val = str(raw or "auto").strip().lower()
+    return val if val in ("auto", "taeh3_12", "taeh3_24", "linear", "off") else "auto"
 
 
 def _normalize_gpu_limit(raw: Any) -> int:
@@ -317,8 +322,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "ram_budget_mode": "auto",  # auto | custom
     "ram_budget_custom_gb": 0.0,
     "spill_dir": "",
-    "text_quant": "auto",  # auto | int8 | int4 | w4a8 | nvfp4 | nvfp4a8
+    "text_quant": "auto",  # auto | int8 | int4 | w4a8 | w4a16 | nvfp4 | nvfp4a8 | bf16
     "text_int4": False,  # Legacy compat synced with text_quant == "int4"
+    "preview_mode": "auto",  # auto | taeh3_12 | taeh3_24 | linear | off
     "gpu_limit": 0,  # 0=off, or 10..100 for --gpu-limit <N>%
     "comfyui_fallback": True,  # Read-only $COMFYUI_MODELS fallback discovery
     "llm_api_base": "",
@@ -389,6 +395,7 @@ def load_config() -> dict[str, Any]:
     cfg["spill_dir"] = str(cfg.get("spill_dir") or "").strip()
     cfg["text_quant"] = app_attr("_normalize_text_quant", _normalize_text_quant)(str(cfg.get("text_quant") or "auto"))
     cfg["text_int4"] = cfg["text_quant"] == "int4"
+    cfg["preview_mode"] = app_attr("_normalize_preview_mode", _normalize_preview_mode)(cfg.get("preview_mode"))
     cfg["gpu_limit"] = app_attr("_normalize_gpu_limit", _normalize_gpu_limit)(cfg.get("gpu_limit"))
     cfg["comfyui_fallback"] = bool(cfg.get("comfyui_fallback", True))
     cfg["extra_models_dirs"] = app_attr("_normalize_extra_models_dirs", _normalize_extra_models_dirs)(
@@ -656,6 +663,7 @@ __all__ = [
     "_normalize_extra_models_dirs",
     "_normalize_gpu_limit",
     "_normalize_model_download_source",
+    "_normalize_preview_mode",
     "_normalize_ram_budget_mode",
     "_normalize_text_quant",
     "_normalize_vram_budget_mode",

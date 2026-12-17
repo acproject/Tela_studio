@@ -3,10 +3,10 @@
  * ========================================================================== */
 
 import { state, PIKA_6STEP_KNOTS } from '../core/store-schema.js';
-import { esc, numOr, toast, setFieldHint, registerActions, invokeAction, secToFrames, getActiveCanvasSize, _refreshCustomSizeUi, buildThumbUrl } from '../core/binding-actions.js';
+import { esc, numOr, toast, setFieldHint, registerActions, invokeAction, secToFrames, getActiveCanvasSize, refreshResolutionLabels, _refreshCustomSizeUi, buildThumbUrl } from '../core/binding-actions.js';
 import { callApiJson, callStartTaskWatch } from '../core/api-stream.js';
-import { _refreshChainedUpscaleUi, expandStep, getSwapCtaLabel, inferLoraFamilyJs, inferVideoTargetRoleJs, refreshCompatibilitySelects, refreshOom, renderExtraLoras, setMode, syncSearchSelect, syncSparkReblockReuse, updateStepSummaries } from '../components/shared-panels.js';
-import { _dropDimPill, _normalizeRefmodItems, _refChipOrdHtml, attachRefReorderHandlers, buildSwapTemplateText, captureDraftPrompt, openRefmodModal, pickFile, renderSwapAiInputsSummary, renderSwapExtraList, renderSwapExtras, resolveSwapExtraRoles, syncSwapExtraRole, thumbAttrs } from '../components/media-prompt.js';
+import { _refreshChainedUpscaleUi, autoRecipeLabel, expandStep, getSwapCtaLabel, inferLoraFamilyJs, inferVideoTargetRoleJs, refreshCompatibilitySelects, refreshOom, renderExtraLoras, setMode, syncSearchSelect, syncSparkReblockReuse, updateStepSummaries } from '../components/shared-panels.js';
+import { _dropDimPill, _normalizeRefmodItems, _refChipOrdHtml, attachRefReorderHandlers, bindRefAutocomplete, buildSwapTemplateText, captureDraftPrompt, openRefmodModal, pickFile, renderSwapAiInputsSummary, renderSwapExtraList, renderSwapExtras, resolveSwapExtraRoles, syncSwapExtraRole, thumbAttrs } from '../components/media-prompt.js';
 export { resolveSwapExtraRoles, renderSwapAiInputsSummary, syncSwapExtraRole, renderSwapExtras, renderSwapExtraList, buildSwapTemplateText };
 
 function _vsGetI18n() {
@@ -110,6 +110,7 @@ export function setSwapEngine(eng, opts = {}) {
   const pPx = document.getElementById('pSwapSizePill');
   if (bPx) bPx.textContent = px;
   if (pPx) pPx.textContent = `${state.swap.aspect === 'auto' ? '自动(' + aspShow + ')' : (state.swap.aspect === 'custom' ? '自定义' : aspShow)} · ${px}`;
+  refreshResolutionLabels();
   _refreshCustomSizeUi('swap');
 
   renderSwapDrops();
@@ -169,10 +170,10 @@ export function syncSwapField(field, val) {
     if (pKu && document.activeElement !== pKu) pKu.value = val;
   } else if (field === 'customPrompt') {
     state.swap.customPrompt = String(val || '');
-    ['bSwapEditPrompt', 'pSwapCustomPrompt'].forEach(id => { const el = document.getElementById(id); if (el && document.activeElement !== el && el.value !== state.swap.customPrompt) el.value = state.swap.customPrompt; });
+    ['bSwapEditPrompt', 'pSwapCustomPrompt'].forEach(id => { const el = document.getElementById(id); if (el && el.value !== state.swap.customPrompt) el.value = state.swap.customPrompt; });
   } else if (field === 'sceneNote') {
     state.swap.sceneNote = String(val ?? '');
-    ['bSwapSceneNote', 'pSwapSceneNote'].forEach(id => { const el = document.getElementById(id); if (el && document.activeElement !== el && el.value !== state.swap.sceneNote) el.value = state.swap.sceneNote; });
+    ['bSwapSceneNote', 'pSwapSceneNote'].forEach(id => { const el = document.getElementById(id); if (el && el.value !== state.swap.sceneNote) el.value = state.swap.sceneNote; });
     renderSwapAiInputsSummary();
   } else if (field === 'lora') {
     state.swap.lora = val;
@@ -196,6 +197,7 @@ export function syncSwapField(field, val) {
   const px = getActiveCanvasSize('swap');
   document.getElementById('bSwapPxLbl').textContent = px;
   document.getElementById('pSwapSizePill').textContent = `${state.swap.aspect === 'auto' ? '自动(' + aspShow + ')' : (state.swap.aspect === 'custom' ? '自定义' : aspShow)} · ${px}`;
+  refreshResolutionLabels();
   _refreshCustomSizeUi('swap');
   updateSwapPinsHint();
   updateSwapCustomPreview();
@@ -1032,7 +1034,13 @@ export function onVidDurPreset(prefix, val) {
 }
 
 export function syncVidField(field, val, opts = {}) {
-  if (field === 'prompt') { state.video.prompt = val; _vsSetValPair('bVidPrompt', 'pVidPrompt', val); }
+  if (field === 'prompt') {
+    const txt = String(val ?? '');
+    state.video.prompt = txt;
+    ['bVidPrompt', 'pVidPrompt'].forEach(id => { const el = document.getElementById(id); if (el && el.value !== txt) el.value = txt; });
+    invokeAction('updateDialogueHint');
+    invokeAction('refreshDialogueHighlights');
+  }
   if (field === 'aspect') { state.video.aspect = val; _vsSetValPair('bVidAspect', 'pVidAspect', val); }
   if (field === 'mp') { state.video.mp = val; _vsSetValPair('bVidMp', 'pVidMp', val); }
   if (field === 'seconds') {
@@ -1110,6 +1118,8 @@ export function syncVidField(field, val, opts = {}) {
   if (bSnap) bSnap.textContent = `→ ${f}f (${realSec}s)`;
   document.getElementById('pvGeoInfo').textContent = `${sz} · ${state.video.aspect === 'custom' ? '自定义' : state.video.mp + 'MP'} · ${f} 帧 (${realSec}s)`;
   document.getElementById('pVidCustomFramesLbl').textContent = `目标 ${state.video.seconds}s → 贴合最近 17k+5 网格：${f} 帧 (实际 ${realSec}s)`;
+  if (field === 'seconds') invokeAction('updateDialogueHint');
+  refreshResolutionLabels();
   _refreshCustomSizeUi('video');
   _refreshChainedUpscaleUi('video');
   invokeAction('schedulePreview');
@@ -1119,7 +1129,7 @@ export function syncBeginnerRecipeSelect() {
   const sel = document.getElementById('bVidRecipe');
   if (!sel) return;
   const i18n = _vsGetI18n();
-  sel.innerHTML = `<option value="">自动推荐（省心防爆）</option>` +
+  sel.innerHTML = `<option value="">${esc(autoRecipeLabel())}</option>` +
     recipes.map(r => `<option value="${esc(r.id)}">${esc(r.builtin ? r.name : i18n.protect(r.name))}${r.builtin ? '' : ' [自定义]'}</option>`).join('');
   sel.value = activeRecipeId && recipes.some(r => r.id === activeRecipeId) ? activeRecipeId : '';
 }
@@ -1386,7 +1396,7 @@ export function syncShotField(idx, field, val) {
     if (!card) return;
     if (field === 'prompt') {
       const ta = card.querySelector('textarea');
-      if (ta && document.activeElement !== ta) ta.value = sh.prompt;
+      if (ta && ta.value !== sh.prompt) ta.value = sh.prompt;
     } else if (field === 'seconds') {
       const secInp = card.querySelector('.shot-sec-inp');
       if (secInp && document.activeElement !== secInp) secInp.value = String(sh.seconds);
@@ -1476,12 +1486,13 @@ export function renderShotCards() {
           ${shots.length > 1 ? `<button type="button" class="btn btn-sm" onclick="state.video.shots.splice(${i},1);renderShotCards();updateStepSummaries();schedulePreview()">×</button>` : ''}
         </div>
       </div>
-      <textarea rows="2" placeholder="描述第 ${i + 1} 镜画面、运镜、动作与声景..." oninput="syncShotField(${i},'prompt',this.value)">${esc(sh.prompt || '')}</textarea>
+      <textarea rows="2" data-shot-idx="${i}" placeholder="描述第 ${i + 1} 镜画面、运镜、动作与声景... 如 (S1) says: <d>[Chinese] 在这里写一句短台词</d>" oninput="syncShotField(${i},'prompt',this.value)">${esc(sh.prompt || '')}</textarea>
       <div class="shot-card-ft">${ftHtml}</div>
       ${shotRefStripHtml}${pillsHtml}${shotOpsHtml}
     </div>`;
   }).join('');
   ['bVidShotsList', 'pVidShotsList'].forEach(id => { const el = document.getElementById(id); if (el) el.innerHTML = html; });
+  ['bVidShotsList', 'pVidShotsList'].forEach(id => document.getElementById(id)?.querySelectorAll?.('.shot-card textarea[data-shot-idx]')?.forEach?.(bindRefAutocomplete));
   const readyClips = shots.filter(sh => sh && sh.clip_path).length;
   ['bBtnConcatShots', 'pBtnConcatShots'].forEach(id => {
     const btn = document.getElementById(id);
@@ -1733,13 +1744,13 @@ export function fillVidTemplate() {
       'subject_definitions:', ...subDefs, '',
       'summary:', `[reference generation] A multi-reference scene featuring ${leadSubs} in cohesive lighting and cinematic framing.`, '',
       'retention_analysis:', ...retLines, '',
-      'detailed_description:', `[Shot 1] Medium cinematic tracking shot framing ${leadSubs} performing continuous natural action with consistent spatial layout and authentic textures.`, '',
+      'detailed_description:', `[Shot 1] Medium cinematic tracking shot framing ${leadSubs} performing continuous natural action with consistent spatial layout and authentic textures. (S1) says: <d>[Chinese] 在这里写一句短台词</d>`, '',
       'overall_soundscape:', 'Natural ambient environment sounds and crisp physical foley matching the action.', '',
       'non_diegetic_music:', 'N/A'
     ].join('\n'));
     return;
   }
-  const baseBody = 'integrated_multimodal_description:\n[Shot 1] Medium cinematic tracking shot, ...\n\noverall_soundscape:\nNatural ambient environment sounds and crisp physical foley.\n\nnon_diegetic_music:\nN/A';
+  const baseBody = 'integrated_multimodal_description:\n[Shot 1] Medium cinematic tracking shot, (S1) says: <d>[Chinese] 在这里写一句短台词</d>\n\noverall_soundscape:\nNatural ambient environment sounds and crisp physical foley.\n\nnon_diegetic_music:\nN/A';
   if (sub === 'fl2va') {
     const sec = Number(state.video.seconds || 5);
     const eff = ((typeof secToFrames === 'function' ? secToFrames(sec) : Math.max(22, Math.round(sec * 24))) / 24).toFixed(2);

@@ -21,7 +21,7 @@ import {
   expandStep, inferVideoTargetRoleJs, populateModelSelectors, refreshCompatibilitySelects,
   refreshOom, renderDialList, renderExtraLoras, renderTopHardware, setMode, setTask,
   syncChainedUpscale, syncControlField, syncLatentUpscale, syncSparkReblockReuse,
-  updateImgEngineBadge, updateStepSummaries,
+  updateAutoRecipeLabel, updateImgEngineBadge, updateStepSummaries,
 } from '../components/shared-panels.js';
 import {
   _formatRefWithModifiers, _normalizeRefmodItems, loadPromptBank,
@@ -52,7 +52,7 @@ function _pqSetVal(id, v) {
 export async function loadStatus() {
   try {
     appStatus = await callApiJson('/api/status');
-    document.getElementById('verTag').textContent = 'v' + (appStatus.version || '0.5.1');
+    document.getElementById('verTag').textContent = 'v' + (appStatus.version || '0.5.3');
     const wasBooted = !!window._booted;
     const savedUiMode = appStatus.config?.user_ui_mode;
     if (savedUiMode && !wasBooted) mode = savedUiMode === 'pro' ? 'pro' : 'beginner';
@@ -95,6 +95,7 @@ export async function loadStatus() {
       openModal('modelsModal');
     }
     syncUpdateMetaFromStatus();
+    globalThis.syncOfficialAndIntegrityUi?.(appStatus);
     schedulePreview(true);
   } catch (e) {
     const dot = document.getElementById('topDot');
@@ -1041,6 +1042,7 @@ export async function applyFixPatch(patch) {
     if (patch.extra_args != null) _pqSetVal('psExtra', patch.extra_args);
   } else {
     if (patch.aspect != null) syncImgField('aspect', patch.aspect);
+    if (patch.megapixels != null) syncImgField('mp', patch.megapixels);
     if (patch.size != null) {
       const pair = _parseSizePairJs(patch.size, 6144);
       if (pair) { state.image.customW = pair[0]; state.image.customH = pair[1]; syncImgField('aspect', 'custom'); }
@@ -1068,6 +1070,8 @@ export async function applyFixPatch(patch) {
 
 export function renderConflictsAndVram(plan) {
   lastPreviewPlan = plan;
+  updateAutoRecipeLabel();
+  updateStepSummaries();
   const out = document.getElementById('pCliOut');
   if (out && plan.cmd_display) out.textContent = plan.cmd_display;
 
@@ -1167,6 +1171,7 @@ export function openPreflightModal(plan) {
         ...(eff.ref_cache && eff.ref_cache !== 'off' ? [`RefCache: ${eff.ref_cache}`] : []),
         `底座: ${eff.checkpoint || 'auto'}`,
         `LoRA: ${eff.lora || 'none'}`,
+        ...(eff.step_desc ? [`步数: ${eff.step_desc}`] : []),
         `画布: ${eff.size || '-'} · ${eff.frames || 1}f`,
         ...(eff.video_submode === 'shots' && eff.shots_count ? [`故事板连拍: ${eff.shots_count} 镜`] : []),
         ...((eff.refmods || []).length ? [`RefMod: ${eff.refmods.length}`] : []),

@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException
 
 from studio.core.config_store import load_config, record_session_prompt
 from studio.core.context import app_attr
+from studio.core.integrity_guard import enforce_task_integrity_or_raise
 from studio.schemas import (
     AiWritePromptReq,
     AnalyzeMediaReq,
@@ -50,6 +51,7 @@ router = APIRouter()
 
 
 def _submit_webui_generation(kind: str, req: Any, *, prompt_to_record: str | None = None) -> dict[str, Any]:
+    app_attr("enforce_task_integrity_or_raise", enforce_task_integrity_or_raise)("task")
     cfg = app_attr("load_config", load_config)()
     if not cfg.get("models_dir"):
         raise HTTPException(status_code=400, detail="请先配置模型目录")
@@ -82,11 +84,13 @@ def api_gen_upscale(req: UpscaleReq) -> dict[str, Any]:
 
 @router.post("/api/extract-last-frame")
 def api_extract_last_frame(req: ExtractLastFrameReq) -> dict[str, Any]:
+    app_attr("enforce_task_integrity_or_raise", enforce_task_integrity_or_raise)("task")
     return extract_last_frame_service(req)
 
 
 @router.post("/api/storyboard/concat")
 def api_storyboard_concat(req: StoryboardConcatReq) -> dict[str, Any]:
+    app_attr("enforce_task_integrity_or_raise", enforce_task_integrity_or_raise)("task")
     return concat_storyboard_service(req)
 
 
@@ -208,6 +212,7 @@ def api_get_history_detail(task_id: str) -> dict[str, Any]:
 
 @router.post("/api/history/{task_id}/rerun")
 def api_history_rerun(task_id: str) -> dict[str, Any]:
+    app_attr("enforce_task_integrity_or_raise", enforce_task_integrity_or_raise)("task")
     return rerun_history_task(task_id)
 
 
@@ -238,6 +243,7 @@ def api_history_clear(req: TaskClearReq) -> dict[str, Any]:
 
 @router.post("/api/swap/watch-prompt")
 def api_swap_watch_prompt(req: SwapWatchReq) -> dict[str, Any]:
+    app_attr("enforce_task_integrity_or_raise", enforce_task_integrity_or_raise)("task")
     return run_swap_watch_prompt(req)
 
 
@@ -253,16 +259,19 @@ def api_llm_models(req: LlmModelsReq) -> dict[str, Any]:
 
 @router.post("/api/analyze-media")
 def api_analyze_media(req: AnalyzeMediaReq) -> dict[str, Any]:
+    app_attr("enforce_task_integrity_or_raise", enforce_task_integrity_or_raise)("task")
     return run_analyze_media(req)
 
 
 @router.post("/api/ai-write-prompt")
 def api_ai_write_prompt(req: AiWritePromptReq) -> dict[str, Any]:
+    app_attr("enforce_task_integrity_or_raise", enforce_task_integrity_or_raise)("task")
     return run_ai_write_prompt(req)
 
 
 @router.post("/api/polish-prompt")
 def api_polish_prompt(req: PolishPromptReq) -> dict[str, Any]:
+    app_attr("enforce_task_integrity_or_raise", enforce_task_integrity_or_raise)("task")
     return run_polish_prompt(req)
 
 

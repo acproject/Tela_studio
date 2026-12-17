@@ -46,6 +46,7 @@ from studio.core.config_store import _fallback_model_roots, load_config
 from studio.core.context import (
     OUTPUT_DIR,
     ROOT_DIR,
+    STUDIO_DIR,
     STUDIO_VERSION,
     TELA_EXE,
     UPLOAD_DIR,
@@ -70,6 +71,7 @@ from studio.core.hardware_doctor import (
     run_tela_doctor,
     _win_short_path,
 )
+from studio.core.integrity_guard import BOOT_ID, OFFICIAL_AUTHOR_INFO, verify_studio_integrity
 from studio.model_registry import scan_models_directory
 from studio.runtime import fmt_elapsed
 from studio.schemas import (
@@ -632,6 +634,10 @@ def _write_output_meta(out_path: Path, payload: dict[str, Any]) -> None:
 # ==============================================================================
 _THUMB_CACHE_MAX_FILES = 1500
 _THUMB_ALLOWED_BUCKETS = ("swaps", "videos", "images", "upscales", "uploads")
+_UPSCALE_SOURCE_EXTS = frozenset({
+    ".png", ".jpg", ".jpeg", ".webp", ".bmp",
+    ".mp4", ".mov", ".mkv", ".webm", ".avi",
+})
 _THUMB_LOCKS_GUARD = threading.Lock()
 _THUMB_KEY_LOCKS: dict[str, threading.Lock] = {}
 
@@ -1137,6 +1143,20 @@ def detect_video_cuts_service(req: DetectCutsReq) -> dict[str, Any]:
     }
 
 
+def _resolve_sponsor_qr_url(studio_dir: Path) -> str:
+    """Finds an optional sponsor QR image (png/jpg/jpeg/webp) without mutating OFFICIAL_AUTHOR_INFO."""
+    assets_dir = studio_dir / "static" / "assets"
+    for name in ("sponsor_qr.png", "sponsor_qr.jpg", "sponsor_qr.jpeg", "sponsor_qr.webp"):
+        fp = assets_dir / name
+        if fp.is_file():
+            try:
+                mtime = int(fp.stat().st_mtime)
+            except OSError:
+                mtime = 0
+            return f"/static/assets/{fp.name}?m={mtime}"
+    return ""
+
+
 def get_studio_status() -> dict[str, Any]:
     cfg = app_attr("load_config", load_config)()
     models_path = Path(cfg["models_dir"]) if cfg.get("models_dir") else None
@@ -1215,6 +1235,10 @@ def get_studio_status() -> dict[str, Any]:
 
     return {
         "version": studio_ver,
+        "boot_id": app_attr("BOOT_ID", BOOT_ID),
+        "official_notice": dict(OFFICIAL_AUTHOR_INFO),
+        "sponsor_qr_url": _resolve_sponsor_qr_url(Path(app_attr("STUDIO_DIR", STUDIO_DIR))),
+        "integrity": app_attr("verify_studio_integrity", verify_studio_integrity)(trigger="status"),
         "config": safe_cfg,
         "llm_enabled": app_attr("_llm_configured", _llm_configured)(cfg),
         "video_size_map": VIDEO_SIZE_MAP,
@@ -1502,7 +1526,7 @@ def list_gallery_items(
                 meta_obj.get("created_at")
                 or datetime.datetime.fromtimestamp(st_stat.st_mtime).isoformat(timespec="seconds")
             )
-            folder_items.append({
+            item_entry: dict[str, Any] = {
                 "kind": item_kind,
                 "name": p.name,
                 "rel": rel_posix,
@@ -1522,7 +1546,23 @@ def list_gallery_items(
                 "aspect": g_aspect,
                 "orientation": g_orient,
                 "meta": meta_obj,
-            })
+            }
+            if item_kind == "upscale":
+                raw_in = str(params_meta.get("input_path") or "").strip()
+                if raw_in:
+                    try:
+                        src_p = Path(raw_in).resolve()
+                        if src_p.is_file() and src_p.suffix.lower() in _UPSCALE_SOURCE_EXTS:
+                            out_resolved = out_dir.resolve()
+                            if src_p.is_relative_to(out_resolved):
+                                src_rel = src_p.relative_to(out_resolved).as_posix()
+                                item_entry["source_url"] = f"/outputs/{src_rel}"
+                            else:
+                                item_entry["source_url"] = f"/api/upscale-source?rel={quote(rel_posix)}"
+                            item_entry["source_name"] = src_p.name
+                    except (OSError, ValueError):
+                        pass
+            folder_items.append(item_entry)
         folder_items.sort(key=lambda x: x["mtime"], reverse=True)
         items.extend(folder_items[:per_kind_limit])
     items.sort(key=lambda x: x["mtime"], reverse=True)
@@ -1542,6 +1582,45 @@ def list_gallery_items(
             "has_more": cur_page < total_pages,
         }
     return {"items": items, "total": total}
+
+
+def upscale_source_file(rel: str = "") -> Path:
+    """Safely resolves the original pre-upscale source media recorded in an upscale item's .meta.json."""
+    out_dir = Path(app_attr("OUTPUT_DIR", OUTPUT_DIR))
+    rel_target = unquote(str(rel or "")).strip()
+    if (
+        not rel_target
+        or "\x00" in rel_target
+        or ".." in Path(rel_target).parts
+        or ".." in rel_target
+        or rel_target.startswith(("/", "\\"))
+        or bool(re.match(r"^[A-Za-z]:", rel_target))
+        or Path(rel_target).is_absolute()
+    ):
+        raise HTTPException(status_code=400, detail="无效的超分文件路径")
+    upscale_dir = (out_dir / "upscales").resolve()
+    target = (upscale_dir / rel_target).resolve()
+    if not target.is_relative_to(upscale_dir) or target == upscale_dir:
+        raise HTTPException(status_code=400, detail="超分文件路径越界")
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="找不到指定超分作品")
+    meta_file = target.with_suffix(".meta.json")
+    if not meta_file.is_file():
+        raise HTTPException(status_code=404, detail="该超分作品缺少元数据记录")
+    try:
+        meta_obj = json.loads(meta_file.read_text(encoding="utf-8"))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="无法读取超分元数据") from exc
+    params_meta = meta_obj.get("params") if isinstance(meta_obj.get("params"), dict) else {}
+    raw_in = str(params_meta.get("input_path") or "").strip()
+    if not raw_in:
+        raise HTTPException(status_code=404, detail="元数据未记录超分原文件")
+    src = Path(raw_in).resolve()
+    if src.suffix.lower() not in _UPSCALE_SOURCE_EXTS:
+        raise HTTPException(status_code=400, detail="不支持的原文件类型")
+    if not src.is_file():
+        raise HTTPException(status_code=404, detail="原文件已移动或删除")
+    return src
 
 
 def delete_gallery_item(req: DeleteGalleryReq) -> dict[str, Any]:
@@ -1815,6 +1894,7 @@ __all__ = [
     "_THUMB_KEY_LOCKS",
     "_THUMB_LOCKS_GUARD",
     "_UPLOAD_INDEX_LOCK",
+    "_UPSCALE_SOURCE_EXTS",
     "_collect_active_queue_paths",
     "_color_match_image",
     "_cpu_percent",
@@ -1854,4 +1934,5 @@ __all__ = [
     "list_gallery_items",
     "toggle_gallery_star_service",
     "upload_media_file",
+    "upscale_source_file",
 ]

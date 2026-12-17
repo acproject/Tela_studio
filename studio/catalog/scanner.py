@@ -179,6 +179,9 @@ def scan_models_directory(
         "has_h3_image_dit": False,
         "has_viggle_remake_swap": False,
         "has_viggle_remake_edit": False,
+        "has_preview_taeh3": False,
+        "preview_taeh3_path": "",
+        "preview_taeh3_from_fallback": False,
     }
     if not search_roots:
         for item in MODEL_CATALOG:
@@ -215,11 +218,14 @@ def scan_models_directory(
         matched = ""
         matched_abs = ""
         matched_fb = False
-        cat_folders = (
-            ("diffusion_models", "upscale_models")
-            if item.get("role") == "upscaler"
-            else (("diffusion_models", "unet", "checkpoints") if item["category"] == "diffusion_models" else (item["category"],))
-        )
+        if item.get("role") == "upscaler":
+            cat_folders = ("diffusion_models", "upscale_models")
+        elif item["category"] == "diffusion_models":
+            cat_folders = ("diffusion_models", "unet", "checkpoints")
+        elif item["category"] == "vae_approx":
+            cat_folders = ("vae_approx", "vae")
+        else:
+            cat_folders = (item["category"],)
         for root, is_fb in search_roots:
             seen_cat_dirs: set[str] = set()
             for folder in cat_folders:
@@ -782,6 +788,25 @@ def scan_models_directory(
     result["ready_for_seedvr2_3b"] = ready_seedvr2_3b
     result["ready_for_seedvr2_7b"] = ready_seedvr2_7b
     result["ready_for_upscale"] = ready_relayvsr or ready_seedvr2_3b or ready_seedvr2_7b
+    tae_entry = next((c for c in result["catalog"] if c.get("id") == "taeh3_preview_int8" and c.get("installed")), None)
+    if tae_entry:
+        tae_abs = str(tae_entry.get("abs_path") or "")
+        tae_is_fb = bool(tae_entry.get("from_fallback"))
+        if not tae_is_fb and tae_abs and models_dir is not None:
+            try:
+                tae_parent = Path(tae_abs).parent.resolve()
+                allowed_direct = {
+                    _cat_base(models_dir, "vae_approx").resolve(),
+                    _cat_base(models_dir, "vae").resolve(),
+                }
+                if tae_parent not in allowed_direct:
+                    tae_is_fb = True
+            except OSError:
+                pass
+        result["has_preview_taeh3"] = True
+        result["preview_taeh3_path"] = tae_abs
+        result["preview_taeh3_from_fallback"] = tae_is_fb
+
     result["ready_for_latent_upscaler"] = len(result["available_latent_upscalers"]) > 0
     result["ready_for_controlnet"] = len(result["available_controlnets"]) > 0
     # tela Codecs constructor always validates video_vae + audio_vae even for stills!
