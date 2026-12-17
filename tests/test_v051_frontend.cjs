@@ -845,4 +845,3 @@ test('v0.5.3 UI: @ / ＠ autocomplete active-focus & shots, 1MP-16MP + source, d
   timers.slice(tAfter).filter(t => t.ms === 150).forEach(t => t.fn());
   assert.equal(refPop.classList.contains('show'), false);
 });
-

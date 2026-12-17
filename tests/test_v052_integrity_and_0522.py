@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from fastapi import HTTPException
@@ -634,9 +635,10 @@ class Tela0522EngineAdaptationTests(unittest.TestCase):
             _write_minimal_safetensors(cn_tae, {"dec.weight": {"dtype": "I8", "shape": [16, 16], "data_offsets": [0, 32]}})
             out_dir = Path(td) / "outputs"
             out_dir.mkdir(parents=True, exist_ok=True)
+            fake_os = SimpleNamespace(name="nt", link=os.link, environ=os.environ)
             with (
                 patch.object(studio_app, "OUTPUT_DIR", out_dir),
-                patch("studio.services.generation_runner.os.name", "nt"),
+                patch.object(studio_app, "os", fake_os),
             ):
                 staged_cmd, staged_files = studio_app._stage_tela_cmd_for_windows(
                     ["tela.exe", "render", "--preview", f"{cn_tae}:fps=12"]
