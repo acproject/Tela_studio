@@ -10,12 +10,15 @@ verified staged update (or rollback) and restarts on the exact same local port.
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import socket
 import subprocess
 import sys
 import time
+import urllib.request
+import webbrowser
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 UPDATE_RESTART_EXIT_CODE = 42
@@ -54,6 +57,51 @@ def _pick_free_port(preferred: int = 17860) -> int:
         except OSError:
             continue
     return preferred
+
+
+def _probe_running_studio_port(preferred: int = 17860, span: int = 30) -> int | None:
+    """Return the first localhost port already hosting a live Tela Studio instance."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    for port in range(preferred, preferred + span):
+        # Fast-skip free ports without waiting on TCP connection refused timeouts.
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                s.bind(("127.0.0.1", port))
+                continue
+        except OSError:
+            pass
+        try:
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/integrity/status",
+                headers={"Accept": "application/json"},
+            )
+            with opener.open(req, timeout=0.6) as resp:
+                if getattr(resp, "status", 200) != 200:
+                    continue
+                payload = json.loads(resp.read(32768).decode("utf-8", errors="replace"))
+            if isinstance(payload, dict) and payload.get("schema") == "tela-studio-integrity-v1":
+                return port
+        except Exception:
+            continue
+    return None
+
+
+def _open_existing_studio_window(url: str) -> None:
+    if os.name == "nt":
+        candidates = [
+            Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / r"Microsoft\Edge\Application\msedge.exe",
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / r"Microsoft\Edge\Application\msedge.exe",
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / r"Google\Chrome\Application\chrome.exe",
+            Path(os.environ.get("LOCALAPPDATA", "")) / r"Google\Chrome\Application\chrome.exe",
+        ]
+        for browser in candidates:
+            if browser.is_file():
+                try:
+                    subprocess.Popen([str(browser), f"--app={url}", "--window-size=1400,920"])
+                    return
+                except Exception:
+                    pass
+    webbrowser.open(url)
 
 
 def _run_worker() -> None:
@@ -101,6 +149,15 @@ def _run_supervisor(extra_args: list[str]) -> int:
     env["TELA_SUPERVISED"] = "1"
     env["PYTHONUTF8"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
+    if "--new-instance" not in extra_args and not (env.get("TELA_PORT") or "").strip():
+        existing_port = _probe_running_studio_port(17860)
+        if existing_port is not None:
+            url = f"http://127.0.0.1:{existing_port}"
+            print(f"\n[Tela Studio] 检测到后台已有正在运行的实例 ({url})，正在重新连接并恢复任务状态...")
+            print(f"[Tela Studio] Existing running instance detected at {url}; reconnecting workbench...")
+            if env.get("TELA_NO_BROWSER") != "1":
+                _open_existing_studio_window(url)
+            return 0
     if not env.get("TELA_PORT"):
         env["TELA_PORT"] = str(_pick_free_port(17860))
 

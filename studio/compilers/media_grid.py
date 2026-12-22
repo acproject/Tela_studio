@@ -866,6 +866,7 @@ VALID_SAMPLERS = (
     "er_sde",
     "dpmpp_3m_sde",
 )
+VALID_STEP_CACHES = ("off", "tea", "taylor", "reuse", "reuse+tea", "reuse+taylor", "liteca")
 MULTISTEP_SAMPLERS = ("res_multistep", "dpmpp_2m", "dpmpp_2m_sde", "er_sde", "dpmpp_3m_sde")
 NATIVE_SAMPLERS = ("euler", "euler_ancestral", "res_2s", *MULTISTEP_SAMPLERS)
 
@@ -1044,7 +1045,11 @@ def _analyze_video_window_safety(
     vid_cnt = sum(1 for it in ref_items if _is_video_path(it))
     aud_cnt = sum(1 for it in ref_items if _is_audio_path(it))
     if submode == "multiref":
-        img_cnt = max(0, len(ref_items) - vid_cnt - aud_cnt)
+        img_cnt = (
+            max(0, len(ref_items) - vid_cnt - aud_cnt)
+            + int(bool((getattr(req, "first_frame", "") or "").strip()))
+            + int(bool((getattr(req, "last_frame", "") or "").strip()))
+        )
     elif submode == "fl2va":
         img_cnt = int(bool((getattr(req, "first_frame", "") or "").strip())) + int(bool((getattr(req, "last_frame", "") or "").strip()))
     elif submode == "standard":
@@ -1055,8 +1060,15 @@ def _analyze_video_window_safety(
     prompt_beats = count_prompt_window_beats(getattr(req, "prompt", "") or "")
     dur = frames / 24.0
     policy = str(cfg.get("vram_policy", "auto") or "auto")
+    is_unlimited = (
+        str(cfg.get("vram_budget_mode") or "").strip().lower() == "unlimited"
+        or str(vplan.get("vram_budget_mode") or "").strip().lower() == "unlimited"
+    )
     eff_cli_budget_gb = app_attr("resolve_effective_vram_budget_gb", resolve_effective_vram_budget_gb)(
-        vram_gb, policy, vplan.get("vram_budget", "")
+        vram_gb,
+        policy,
+        "" if is_unlimited else vplan.get("vram_budget", ""),
+        skip_auto_cap=is_unlimited,
     )
     extra_tokens = parse_extra_cli_args(getattr(req, "extra_args", "") or "")
     has_explicit_wf_flag = any(tok == "--window-frames" for tok in extra_tokens)
@@ -1111,6 +1123,7 @@ __all__ = [
     "NATIVE_SAMPLERS",
     "PIKA_6STEP_KNOTS",
     "VALID_SAMPLERS",
+    "VALID_STEP_CACHES",
     "VIDEO_SIZE_MAP",
     "VIGGLE_EDIT_KNOTS",
     "VIGGLE_SWAP_KNOTS",

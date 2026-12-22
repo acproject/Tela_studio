@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
 <link rel="alternate icon" href="/favicon.ico" />
-<title>Tela Studio v0.5.3</title>
+<title>Tela Studio v0.5.7</title>
 <script data-theme-init>
 (() => {
   try {
@@ -15,10 +15,11 @@
   } catch {}
 })();
 </script>
-<link rel="stylesheet" href="/static/css/base-layout.css?v=0.5.3" />
-<link rel="stylesheet" href="/static/css/components.css?v=0.5.3" />
-<link rel="stylesheet" href="/static/css/modals-workspaces.css?v=0.5.3" />
-<link rel="stylesheet" href="/static/i18n.css?v=0.5.3" />
+<link rel="stylesheet" href="/static/css/base-layout.css?v=0.5.7" />
+<link rel="stylesheet" href="/static/css/components.css?v=0.5.7" />
+<link rel="stylesheet" href="/static/css/modals-workspaces.css?v=0.5.7" />
+<link rel="stylesheet" href="/static/css/preset-workshop.css?v=0.5.7" />
+<link rel="stylesheet" href="/static/i18n.css?v=0.5.7" />
 <script data-compat-init>
 (() => {
   if (typeof Object.hasOwn !== 'function') {
@@ -72,7 +73,7 @@
   }
 })();
 </script>
-<script src="/static/i18n.js?v=0.5.3"></script>
+<script src="/static/i18n.js?v=0.5.7"></script>
 </head>
 <body>
 
@@ -80,9 +81,9 @@
 <header class="topbar">
   <div class="top-l">
     <div class="logo">T</div>
-    <span class="brand">Tela Studio <button type="button" class="ver-tag mono" id="verTag" title="检查版本更新与最佳兼容 Tela 引擎" onclick="openModal('updateModal')">v0.5.3</button></span>
+    <span class="brand">Tela Studio <button type="button" class="ver-tag mono" id="verTag" title="检查版本更新与最佳兼容 Tela 引擎" onclick="openModal('updateModal')">v0.5.7</button></span>
     <button type="button" class="upd-pill hidden" id="topUpdPill" title="查看新版本更新详情" onclick="openModal('updateModal')"></button>
-    <button type="button" class="ver-tag official-pill" id="topOfficialBadge" title="查看原作者正版免费声明与防倒卖退款说明" onclick="openOfficialNoticeModal()"><img src="/static/assets/author_avatar.png?v=0.5.3" alt="" class="official-pill-avatar" id="topOfficialAvatar" /><span id="topOfficialBadgeText">免费正版 · panxxpan</span></button>
+    <button type="button" class="ver-tag official-pill" id="topOfficialBadge" title="查看原作者正版免费声明与防倒卖退款说明" onclick="openOfficialNoticeModal()"><img src="/static/assets/author_avatar.png?v=0.5.7" alt="" class="official-pill-avatar" id="topOfficialAvatar" /><span id="topOfficialBadgeText">免费正版 · panxxpan</span></button>
     <div class="language-switch" role="group" aria-label="Language / 语言" data-i18n-skip>
       <button type="button" data-language="zh-CN" lang="zh-CN" title="简体中文" aria-pressed="true" onclick="I18n.setLanguage('zh-CN')">简体</button>
       <span aria-hidden="true">|</span>
@@ -109,6 +110,16 @@
       <button class="mode-btn" id="btn-pro" onclick="setMode('pro', true)">专业模式</button>
     </div>
     <button type="button" class="btn" id="btnTaskDrawer" onclick="openTaskDrawer('queue')">任务队列<span class="q-badge idle mono" id="taskDrawerBadge" data-i18n-skip>0</span></button>
+    <button type="button" class="btn btn-workshop-top" id="btnOpenWorkshop" title="打开配置中心（实验模式）：统一管理全部配置、导入导出并查看本机能不能稳跑" onclick="togglePresetWorkshop()">
+      <span data-i18n-skip>⚡</span>
+      <span>配置中心</span>
+      <span class="exp-pill">实验</span>
+    </button>
+    <button type="button" class="btn btn-canvas-exp" id="btnOpenCanvas" title="打开无限画布（实验性测试模块 · Beta）" onclick="openExperimentalCanvas()">
+      <span data-i18n-skip>∞</span>
+      <span class="canvas-btn-txt">无限画布</span>
+      <span class="exp-pill">实验</span>
+    </button>
     <button type="button" class="btn btn-guide" id="btnPromptGuideTop" title="打开 MiniMax H3 提示词编写参考手册" onclick="openPromptGuideModal()">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
       <span>参考手册</span>
@@ -183,29 +194,37 @@
 </div>
 
 <!-- ========================================================================= -->
-<!-- WORKSPACE A: BEGINNER MODE                                                -->
+<!-- WORKSPACE 0: STANDALONE FULL-SCREEN CONFIGURATION CENTER (配置中心)       -->
 <!-- ========================================================================= -->
-<main class="b-layout" id="beginnerView">
-  <div class="stack">
+<main class="pw-page hidden" id="presetWorkshopView" aria-label="配置中心"></main>
 
-    <!-- Compact Hardware & Model Match Card -->
-    <div class="card" style="padding:12px 15px;display:flex;align-items:center;justify-content:space-between;gap:10px;">
-      <div style="min-width:0;">
-        <div style="font-size:13px;font-weight:700;" id="bMatchTitle">正在读取本机配置...</div>
-        <div class="sub" id="bMatchSub">Tela 50 层按块流式 · 小显存也能跑原版模型</div>
-      </div>
-      <button class="btn btn-sm btn-blue" onclick="openModal('modelsModal')">选 / 下模型</button>
+<!-- ========================================================================= -->
+<!-- WORKSPACE A: BEGINNER MODE (INDEPENDENT RAIL + STEP CANVAS + RESULT WALL) -->
+<!-- ========================================================================= -->
+<main class="b-layout bw-shell" id="beginnerView">
+  <div class="bw-workspace-row">
+    <aside class="bw-rail" id="bWizRail" aria-label="新手创作管线"></aside>
+    <div class="bw-main-col stack">
+
+    <!-- Compact Hardware & Model Match Card (hidden in simplified Beginner desk; Preset Dock shows live GPU match) -->
+    <div class="card hidden" aria-hidden="true" data-beg-hidden-tech>
+      <div id="bMatchTitle">正在读取本机配置...</div>
+      <div class="sub" id="bMatchSub">Tela 50 层按块流式 · 小显存也能跑原版模型</div>
     </div>
 
     <!-- ===== BEGINNER: SWAP ===== -->
     <div id="b-swap" class="stack">
-      <div class="card">
-        <div class="step-hd"><div class="step-t"><span class="step-n">1</span>选模式并上传素材</div></div>
-        <div class="seg" id="bSwapEngineSeg" style="margin-bottom:10px;">
-          <button class="seg-item active" data-val="ref2va" onclick="setSwapEngine('ref2va')">Ref2VA 经典换人</button>
-          <button class="seg-item" data-val="viggle_swap" onclick="setSwapEngine('viggle_swap')">Viggle 换人 (6步)</button>
-          <button class="seg-item" data-val="viggle_edit" onclick="setSwapEngine('viggle_edit')">Viggle 视频编辑</button>
+      <div id="bPresetDock-swap"></div>
+      <div class="card" id="bSwapMediaCard" data-bw-panel="media">
+        <div class="step-hd"><div class="step-t"><span class="step-n" id="bSwapMediaStepNum">02</span>上传角色照片与原视频</div></div>
+        <div class="hidden" aria-hidden="true" data-beg-hidden-tech>
+          <div class="seg" id="bSwapEngineSeg">
+            <button class="seg-item active" data-val="ref2va" onclick="setSwapEngine('ref2va')">Ref2VA 经典换人</button>
+            <button class="seg-item" data-val="viggle_swap" onclick="setSwapEngine('viggle_swap')">Viggle 换人 (6步)</button>
+            <button class="seg-item" data-val="viggle_edit" onclick="setSwapEngine('viggle_edit')">Viggle 视频编辑</button>
+          </div>
         </div>
+        <div id="bSwapGuideBanner"></div>
         <div class="g2">
           <div class="drop" id="bSwapRoleDrop" onclick="pickFile('swapRole')">
             <div class="swatch" style="background:#2563EB;" data-i18n-key="badge.character">角色</div>
@@ -218,28 +237,29 @@
             <div class="sub">MP4 / MOV</div>
           </div>
         </div>
-        <div id="bSwapExtraWrap" class="swap-extra-drop" style="margin-top:9px;">
-          <div class="lbl" style="margin-bottom:5px;"><span>追加参考图 / 关键帧（可选 &lt;Picture 2..7&gt;，支持拖拽多图）</span><button class="btn btn-sm" onclick="pickFile('swapExtra')">+ 追加参考图</button></div>
-          <div class="ref-list" id="bSwapExtraList"></div>
-        </div>
-        <div style="margin-top:9px;">
+        <div class="hidden" aria-hidden="true" data-beg-hidden-tech>
+          <div id="bSwapExtraWrap" class="swap-extra-drop">
+            <div class="lbl"><span>追加参考图</span><button class="btn btn-sm" onclick="pickFile('swapExtra')">+ 追加参考图</button></div>
+            <div class="ref-list" id="bSwapExtraList"></div>
+          </div>
           <div class="refmod-bar">
             <span class="badge b-blue">RefMod</span>
-            <select id="bsRefmodSel" style="flex:1;background:var(--surface);padding:5px 8px;font-size:12px;"></select>
+            <select id="bsRefmodSel"></select>
             <button type="button" class="btn btn-sm" onclick="addRefmodFromSelect('swap','bsRefmodSel')">+ 挂载</button>
             <button type="button" class="btn btn-sm btn-blue" onclick="openRefmodModal('swap')">新建</button>
-            <button type="button" class="btn btn-sm" onclick="deleteSelectedRefmod('bsRefmodSel')" title="从磁盘永久删除当前选中的 RefMod 文件">删除</button>
+            <button type="button" class="btn btn-sm" onclick="deleteSelectedRefmod('bsRefmodSel')">删除</button>
           </div>
-          <div class="pill-row" id="bsRefmodList" style="margin-top:6px;"></div>
+          <div class="pill-row" id="bsRefmodList"></div>
         </div>
+        <div class="bw-step-nav" id="bWizNav-swap-media"></div>
       </div>
 
-      <div class="card stack" style="gap:10px;">
+      <div class="card stack" id="bSwapPromptCard" data-bw-panel="prompt" style="gap:10px;">
         <div class="step-hd" style="margin-bottom:0;">
-          <div class="step-t"><span class="step-n">2</span><span id="bSwapStep2Title">告诉 AI 怎么换</span></div>
+          <div class="step-t"><span class="step-n" id="bSwapPromptStepNum">03</span><span id="bSwapStep2Title">告诉 AI 怎么换（可选）</span></div>
           <div style="display:flex;gap:5px;align-items:center;">
-            <button type="button" class="btn btn-sm" onclick="openPromptGuideModal('swap')">提示词参考</button>
-            <button type="button" class="btn btn-sm btn-blue" id="bSwapWatchPromptBtn" onclick="aiWatchSwapPrompt(this)">AI 看片写词</button>
+            <button type="button" class="btn btn-sm" onclick="unloadLocalLlmVram(this)" title="释放本地大模型（LM Studio / Ollama）占用的显存与内存">🧹 释显存</button>
+            <button type="button" class="btn btn-sm btn-blue" id="bSwapWatchPromptBtn" onclick="bwWatchSwapPrompt(this)">AI 看片写词</button>
           </div>
         </div>
         <div id="bSwapRef2vaFields" class="stack" style="gap:10px;">
@@ -247,7 +267,6 @@
             <div class="lbl">原视频里要换掉谁 <span class="sub">单人可留空</span></div>
             <div style="display:flex;gap:6px;">
               <input type="text" id="bSwapTarget" placeholder="如：中间穿白衬衫的男生（单人镜头留空）" oninput="syncSwapField('target', this.value)" />
-              <button type="button" class="btn btn-sm" id="bSwapDetectCutsBtn" onclick="detectSwapGuideCuts()">检测切镜</button>
               <button class="btn btn-sm btn-blue" onclick="aiAnalyzeSwap('video', this)">AI 识别</button>
             </div>
             <div class="sub" id="bSwapShotNote" style="margin-top:4px;"></div>
@@ -259,43 +278,60 @@
               <button class="btn btn-sm btn-blue" onclick="aiAnalyzeSwap('role', this)">AI 识别</button>
             </div>
           </div>
-          <div class="seg" id="bSwapCharSeg">
-            <button class="seg-item active" data-val="realistic" onclick="setSwapCharType('realistic')">真人写实</button>
-            <button class="seg-item" data-val="cartoon_3d" onclick="setSwapCharType('cartoon_3d')">3D 卡通 / Q版</button>
-            <button class="seg-item" data-val="anime" onclick="setSwapCharType('anime')">二次元动漫</button>
+          <div>
+            <div class="lbl">怎么换 / 补充提示词 <span class="sub">可选，留空自动按上面生成</span></div>
+            <textarea id="bSwapCustomPrompt" rows="3" placeholder="选填：如保留原视频光线、换上黑色西装、自然微笑；也可点右上角「AI 看片写词」自动填写..." oninput="syncSwapField('customPrompt', this.value)" onblur="captureDraftPrompt('swap', this.value)"></textarea>
           </div>
-          <label style="font-size:12px;color:var(--ink-2);display:flex;align-items:center;gap:6px;cursor:pointer;">
-            <input type="checkbox" id="bSwapTurn" onchange="syncSwapField('turn', this.checked)" /> 角色参考图是三视图 / 多角度设定图
-          </label>
-          <div id="bSwapAiBox">
-            <details class="fold swap-ai-inputs-fold">
-              <summary><span>写词输入项管理</span><span class="sub" id="bSwapAiInputsCount"></span></summary>
-              <div class="swap-ai-inputs-box stack" style="gap:7px;margin-top:8px;">
-                <div class="swap-ai-chip-row" id="bSwapAiInputsSummary"></div>
-                <div>
-                  <div class="lbl" style="margin-bottom:4px;">场景/镜头补充说明（可选，供 AI 写词参考）</div>
-                  <input type="text" id="bSwapSceneNote" placeholder="例如：低机位跟拍、霓虹雨夜反光、保持背景火光不动" oninput="syncSwapField('sceneNote', this.value)" />
-                </div>
+          <details class="bw-tools-fold">
+            <summary>更多换人细节与工具（可选）</summary>
+            <div class="bw-tools-body stack" style="gap:9px;">
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-sm" id="bSwapDetectCutsBtn" onclick="detectSwapGuideCuts()">检测切镜</button>
+                <button type="button" class="btn btn-sm" onclick="openPromptGuideModal('swap')">提示词参考</button>
               </div>
-            </details>
-          </div>
+              <div class="seg" id="bSwapCharSeg">
+                <button class="seg-item active" data-val="realistic" onclick="setSwapCharType('realistic')">真人写实</button>
+                <button class="seg-item" data-val="cartoon_3d" onclick="setSwapCharType('cartoon_3d')">3D 卡通 / Q版</button>
+                <button class="seg-item" data-val="anime" onclick="setSwapCharType('anime')">二次元动漫</button>
+              </div>
+              <label style="font-size:12px;color:var(--ink-2);display:flex;align-items:center;gap:6px;cursor:pointer;">
+                <input type="checkbox" id="bSwapTurn" onchange="syncSwapField('turn', this.checked)" /> 角色参考图是三视图 / 多角度设定图
+              </label>
+              <div id="bSwapAiBox">
+                <details class="fold swap-ai-inputs-fold">
+                  <summary><span>写词输入项管理</span><span class="sub" id="bSwapAiInputsCount"></span></summary>
+                  <div class="swap-ai-inputs-box stack" style="gap:7px;margin-top:8px;">
+                    <div class="swap-ai-chip-row" id="bSwapAiInputsSummary"></div>
+                    <div>
+                      <div class="lbl" style="margin-bottom:4px;">场景/镜头补充说明（可选，供 AI 写词参考）</div>
+                      <input type="text" id="bSwapSceneNote" placeholder="例如：低机位跟拍、霓虹雨夜反光、保持背景火光不动" oninput="syncSwapField('sceneNote', this.value)" />
+                    </div>
+                  </div>
+                </details>
+              </div>
+            </div>
+          </details>
         </div>
         <div id="bSwapEditFields" class="hidden">
           <div class="lbl"><span>描述要修改的内容（如移除物体、换景、局部修改）</span><div style="display:flex;gap:5px;align-items:center;"><button type="button" class="btn btn-sm prompt-exp-btn" onclick="openPromptExpand('bSwapEditPrompt','编辑指令（可放大编写）',{noCut:true})">⤢ 放大</button><button type="button" class="btn btn-sm btn-blue" onclick="aiPolishSwap(this)">AI 写词 / 扩写</button></div></div>
-          <textarea id="bSwapEditPrompt" rows="3" placeholder="例如：移除山坡上的风力发电机，保持天空光线与镜头运动不变..." oninput="syncSwapField('customPrompt', this.value)" onblur="captureDraftPrompt('swap', this.value)"></textarea>
+          <textarea id="bSwapEditPrompt" rows="4" placeholder="例如：移除山坡上的风力发电机，保持天空光线与镜头运动不变..." oninput="syncSwapField('customPrompt', this.value)" onblur="captureDraftPrompt('swap', this.value)"></textarea>
           <details class="ph-fold" data-prompt-kind="swap">
             <summary><span class="ph-sum-l">提示词复用 <span class="sub mono ph-cnt"></span></span><button type="button" class="btn btn-sm" style="padding:2px 8px;font-size:11px;" onclick="event.preventDefault();event.stopPropagation();saveCurrentPrompt('swap', this)">+ 保存当前</button></summary>
             <div class="ph-body"></div>
           </details>
         </div>
+        <div id="bSwapInlineDur"></div>
         <div id="bSwapPinsRow" class="hidden">
           <div class="lbl"><span>关键帧锚定 (<code class="mono">--pins</code>，可选)</span><span class="sub">留空 = 三视图自由换人</span></div>
           <input type="text" class="mono" id="bSwapPins" placeholder="留空，或填帧号如 12,184 / none,0" oninput="syncSwapField('pins', this.value)" />
           <div class="field-hint" id="bSwapPinsHint"></div>
         </div>
+        <div class="bw-step-nav" id="bWizNav-swap-prompt"></div>
       </div>
 
-      <div class="card stack" style="gap:11px;">
+      <div id="bIntentCard-swap" data-bw-panel="finish"></div>
+      <div class="hidden" aria-hidden="true" data-beg-hidden-tech>
+        <div class="card stack" style="gap:11px;">
         <div class="step-hd" style="margin-bottom:0;"><div class="step-t"><span class="step-n">3</span>画幅、时长与 LoRA</div></div>
         <div class="g2">
           <div>
@@ -363,7 +399,7 @@
             </select>
           </div>
           <div id="bSwapLoraWrap">
-            <div class="lbl">切换 LoRA（加速 / 风格）</div>
+            <div class="lbl"><span>切换 LoRA（加速 / 风格）</span><button type="button" class="btn-go-workshop" onclick="openPresetWorkshop('swap')">⚡ 去配置中心定制 ➔</button></div>
             <div style="display:flex;gap:8px;align-items:center;min-width:0;">
               <select id="bSwapLora" onchange="syncSwapField('lora', this.value)" style="flex:1 1 0%;min-width:0;"></select>
               <input type="number" id="bSwapLoraStr" class="mono" value="1.0" step="0.1" min="0" max="2.0" style="width:66px;flex-shrink:0;" title="LoRA 强度" oninput="syncSwapField('loraStr', this.value)" />
@@ -396,20 +432,24 @@
           </select>
         </div>
       </div>
+      </div>
     </div>
 
     <!-- ===== BEGINNER: VIDEO GEN ===== -->
     <div id="b-video" class="stack hidden">
-      <div class="card">
-        <div class="step-hd"><div class="step-t"><span class="step-n">1</span>选玩法与素材</div></div>
+      <div id="bPresetDock-video"></div>
+      <div class="card" id="bVidMediaCard" data-bw-panel="media">
+        <div class="step-hd">
+          <div class="step-t"><span class="step-n" id="bVidMediaStepNum">02</span>上传所需素材</div>
+        </div>
         <div class="seg" id="bVidSubSeg" style="margin-bottom:6px;">
           <button class="seg-item active" data-val="standard" onclick="setVidSubmode('standard')">文生 / 单图</button>
-          <button class="seg-item" data-val="multiref" onclick="setVidSubmode('multiref')">多参合拍</button>
           <button class="seg-item" data-val="fl2va" onclick="setVidSubmode('fl2va')">首尾帧</button>
-          <button class="seg-item" data-val="inpaint" onclick="setVidSubmode('inpaint')">局部重绘</button>
-          <button class="seg-item" data-val="shots" onclick="setVidSubmode('shots')">故事板</button>
-          <button class="seg-item" data-val="extend" onclick="setVidSubmode('extend')">视频续写</button>
-          <button class="seg-item" data-val="dub" onclick="setVidSubmode('dub')">无损配音</button>
+          <button class="seg-item" data-val="multiref" onclick="setVidSubmode('multiref')">多图锁脸</button>
+          <button class="seg-item hidden" data-val="inpaint" onclick="setVidSubmode('inpaint')">局部重绘</button>
+          <button class="seg-item hidden" data-val="shots" onclick="setVidSubmode('shots')">故事板</button>
+          <button class="seg-item hidden" data-val="extend" onclick="setVidSubmode('extend')">视频续写</button>
+          <button class="seg-item hidden" data-val="dub" onclick="setVidSubmode('dub')">无损配音</button>
         </div>
         <div class="sub" id="bVidSubmodeHint" style="margin-bottom:8px;">适用：纯文生视频，或单张参考图延展生成（I2VA）。</div>
         <div id="bv-std-box">
@@ -424,6 +464,13 @@
             <div class="sub">支持 &lt;Picture 1..N&gt; / &lt;Video 1..K&gt; / &lt;Audio 1..N&gt;</div>
           </div>
           <div class="ref-list" id="bVidMultiList"></div>
+          <details class="fold" style="margin-top:8px;">
+            <summary><span>可选：首尾帧锚点（支持搭配 FL2VA 底座）</span></summary>
+            <div class="g2" style="margin-top:8px;">
+              <div class="drop" id="bMultiFirstDrop" onclick="pickFile('vidFirst')"><div style="font-weight:600;">起始首帧图</div><div class="sub">画面起点</div></div>
+              <div class="drop" id="bMultiLastDrop" onclick="pickFile('vidLast')"><div style="font-weight:600;">结束尾帧图</div><div class="sub">画面终点</div></div>
+            </div>
+          </details>
         </div>
         <div id="bv-fl-box" class="g2 hidden">
           <div class="drop" id="bVidFirstDrop" onclick="pickFile('vidFirst')"><div style="font-weight:600;">起始首帧图</div><div class="sub">画面起点</div></div>
@@ -454,8 +501,11 @@
           </div>
           <div class="shots-gref-box" id="bShotsGlobalRefsBox">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-              <span style="font-size:12px;font-weight:600;color:var(--ink-2);">全局参考图（角色 / 场景底图 · 可与首尾帧混用）</span>
-              <button type="button" class="btn btn-sm" onclick="pickFile('shotsGlobalRef')">+ 添加全局参考图</button>
+              <span style="font-size:12px;font-weight:600;color:var(--ink-2);">全局参考图 / 音色（角色底图 · 跨镜音色一致性）</span>
+              <div style="display:flex;gap:5px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-sm" onclick="pickFile('shotsGlobalRef')">+ 添加全局参考图</button>
+                <button type="button" class="btn btn-sm" onclick="pickFile('shotsGlobalAudio')">+ 添加全局音色</button>
+              </div>
             </div>
             <div class="ref-list hidden" id="bShotsGlobalRefsList"></div>
           </div>
@@ -493,6 +543,7 @@
             <div class="sub">无损 -c:v copy 复用原视频画面，跳过 Video VAE 解码并合成 32kHz 立体声</div>
           </div>
         </div>
+        <div class="hidden" aria-hidden="true" data-beg-hidden-tech>
         <div id="bVidRefmodWrap" style="margin-top:8px;">
           <div class="refmod-bar">
             <span class="badge b-blue">RefMod</span>
@@ -503,31 +554,45 @@
           </div>
           <div class="pill-row" id="bvRefmodList" style="margin-top:6px;"></div>
         </div>
+        </div>
+        <div class="bw-step-nav" id="bWizNav-video-media"></div>
       </div>
 
-      <div class="card" id="bVidPromptCard">
+      <div class="card" id="bVidPromptCard" data-bw-panel="prompt">
         <div class="step-hd">
-          <div class="step-t"><span class="step-n">2</span>描述画面与声音</div>
-          <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
-            <button type="button" class="btn btn-sm" onclick="openPromptGuideModal('video')">提示词参考</button>
-            <button type="button" class="btn btn-sm" onclick="insertDialogueTemplate('bVidPrompt')" title="插入说话人台词模板：支持 (S1) says: &lt;d&gt;[Chinese] ...&lt;/d&gt;">+ 台词</button>
-            <button class="btn btn-sm" onclick="insertCutSymbol()" title="插入 || 分窗符：仅在需要分段接力生成时使用；不加 || 默认整段一次直出">+ ||</button>
-            <label class="dh-toggle" title="高亮说话人与 &lt;d&gt;...&lt;/d&gt; 台词块"><input type="checkbox" id="bVidDhToggle" checked onchange="toggleDialogueHighlight(this.checked)" /> 台词高亮</label>
-            <button type="button" class="btn btn-sm prompt-exp-btn" onclick="openPromptExpand('bVidPrompt','视频分镜提示词')">⤢ 放大</button>
+          <div class="step-t"><span class="step-n" id="bVidPromptStepNum">1</span>描述你想生成的画面和声音</div>
+          <div style="display:flex;gap:5px;align-items:center;">
+            <button type="button" class="btn btn-sm" onclick="unloadLocalLlmVram(this)" title="释放本地大模型（LM Studio / Ollama）占用的显存与内存">🧹 释显存</button>
             <button class="btn btn-sm btn-blue" onclick="aiVideoPrompt(this)">AI 帮我写</button>
           </div>
         </div>
         <div class="prompt-highlight-wrap" id="bVidPromptHighlightWrap">
-          <textarea id="bVidPrompt" rows="3" placeholder="描述镜头运动、主体动作、环境氛围与想要的声音或台词（如 (S1) says: &lt;d&gt;[Chinese] 台词&lt;/d&gt;）..." oninput="syncVidField('prompt', this.value)" onblur="captureDraftPrompt('video', this.value)"></textarea>
+          <textarea id="bVidPrompt" rows="6" placeholder="用大白话写下你想看到的画面、镜头动作、氛围和想要的声音或台词..." oninput="syncVidField('prompt', this.value)" onblur="captureDraftPrompt('video', this.value)"></textarea>
           <div class="prompt-highlight" data-i18n-skip aria-hidden="true"><div class="prompt-highlight-inner"></div></div>
         </div>
         <div class="dh hidden" id="bVidDialogueHint"></div>
-        <details class="ph-fold" data-prompt-kind="video">
-          <summary><span class="ph-sum-l">提示词复用 <span class="sub mono ph-cnt"></span></span><button type="button" class="btn btn-sm" style="padding:2px 8px;font-size:11px;" onclick="event.preventDefault();event.stopPropagation();saveCurrentPrompt('video', this)">+ 保存当前</button></summary>
-          <div class="ph-body"></div>
+        <details class="bw-tools-fold">
+          <summary>更多写作小工具（台词 / 放大 / 复用）</summary>
+          <div class="bw-tools-body stack" style="gap:8px;">
+            <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
+              <button type="button" class="btn btn-sm" onclick="openPromptGuideModal('video')">提示词参考</button>
+              <button type="button" class="btn btn-sm" onclick="insertDialogueTemplate('bVidPrompt')" title="插入说话人台词模板：支持 (S1) says: &lt;d&gt;[Chinese] ...&lt;/d&gt;">+ 台词</button>
+              <button class="btn btn-sm" onclick="insertCutSymbol()" title="插入 || 分窗符：仅在需要分段接力生成时使用；不加 || 默认整段一次直出">+ ||</button>
+              <label class="dh-toggle" title="高亮说话人与 &lt;d&gt;...&lt;/d&gt; 台词块"><input type="checkbox" id="bVidDhToggle" checked onchange="toggleDialogueHighlight(this.checked)" /> 台词高亮</label>
+              <button type="button" class="btn btn-sm prompt-exp-btn" onclick="openPromptExpand('bVidPrompt','视频分镜提示词')">⤢ 放大</button>
+            </div>
+            <details class="ph-fold" data-prompt-kind="video">
+              <summary><span class="ph-sum-l">提示词复用 <span class="sub mono ph-cnt"></span></span><button type="button" class="btn btn-sm" style="padding:2px 8px;font-size:11px;" onclick="event.preventDefault();event.stopPropagation();saveCurrentPrompt('video', this)">+ 保存当前</button></summary>
+              <div class="ph-body"></div>
+            </details>
+          </div>
         </details>
+        <div id="bVidOptMediaSlot"></div>
+        <div class="bw-step-nav" id="bWizNav-video-prompt"></div>
       </div>
 
+      <div id="bIntentCard-video" data-bw-panel="finish"></div>
+      <div class="hidden" aria-hidden="true" data-beg-hidden-tech>
       <div class="card stack" style="gap:11px;">
         <div class="step-hd" style="margin-bottom:0;">
           <div class="step-t"><span class="step-n">3</span>画幅、时长与 LoRA</div>
@@ -605,7 +670,7 @@
           </div>
         </div>
         <div>
-          <div class="lbl"><span>推理流派 / 画质配方</span><span class="sub">与专业模式实时互通</span></div>
+          <div class="lbl"><span>推理流派 / 画质配方</span><button type="button" class="btn-go-workshop" onclick="openPresetWorkshop('video')">⚡ 去配置中心定制 ➔</button></div>
           <select id="bVidRecipe" onchange="onBeginnerRecipeChange(this.value)">
             <option value="">自动推荐（省心防爆）</option>
           </select>
@@ -643,37 +708,51 @@
           </select>
         </div>
       </div>
+      </div>
     </div>
 
     <!-- ===== BEGINNER: IMAGE GEN ===== -->
     <div id="b-image" class="stack hidden">
-      <div class="card">
+      <div id="bPresetDock-image"></div>
+      <div class="card" id="bImgPromptCard" data-bw-panel="prompt">
         <div class="step-hd">
-          <div class="step-t"><span class="step-n">1</span>描述想画的内容</div>
+          <div class="step-t"><span class="step-n" id="bImgPromptStepNum">1</span>描述你想画的画面</div>
           <div style="display:flex;gap:5px;">
-            <button type="button" class="btn btn-sm" onclick="openPromptGuideModal('image')">提示词参考</button>
-            <button class="btn btn-sm" onclick="fillImgTemplate()">摄影模板</button>
-            <button type="button" class="btn btn-sm prompt-exp-btn" onclick="openPromptExpand('bImgPrompt','生图画面描述',{noCut:true})">⤢ 放大</button>
             <button class="btn btn-sm btn-blue" onclick="aiImagePrompt(this)">AI 帮我写</button>
           </div>
         </div>
-        <textarea id="bImgPrompt" rows="3" placeholder="描述构图景别、主体服饰、光线氛围与光学镜头质感..." oninput="syncImgField('prompt', this.value)" onblur="captureDraftPrompt('image', this.value)"></textarea>
-        <details class="ph-fold" data-prompt-kind="image">
-          <summary><span class="ph-sum-l">提示词复用 <span class="sub mono ph-cnt"></span></span><button type="button" class="btn btn-sm" style="padding:2px 8px;font-size:11px;" onclick="event.preventDefault();event.stopPropagation();saveCurrentPrompt('image', this)">+ 保存当前</button></summary>
-          <div class="ph-body"></div>
+        <textarea id="bImgPrompt" rows="6" placeholder="用大白话写下人物、动作、场景、光线和想要的画面风格..." oninput="syncImgField('prompt', this.value)" onblur="captureDraftPrompt('image', this.value)"></textarea>
+        <details class="bw-tools-fold">
+          <summary>更多写作小工具（摄影模板 / 放大 / 复用）</summary>
+          <div class="bw-tools-body stack" style="gap:8px;">
+            <div style="display:flex;gap:5px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-sm" onclick="openPromptGuideModal('image')">提示词参考</button>
+              <button class="btn btn-sm" onclick="fillImgTemplate()">摄影模板</button>
+              <button type="button" class="btn btn-sm prompt-exp-btn" onclick="openPromptExpand('bImgPrompt','生图画面描述',{noCut:true})">⤢ 放大</button>
+            </div>
+            <details class="ph-fold" data-prompt-kind="image">
+              <summary><span class="ph-sum-l">提示词复用 <span class="sub mono ph-cnt"></span></span><button type="button" class="btn btn-sm" style="padding:2px 8px;font-size:11px;" onclick="event.preventDefault();event.stopPropagation();saveCurrentPrompt('image', this)">+ 保存当前</button></summary>
+              <div class="ph-body"></div>
+            </details>
+          </div>
         </details>
+        <div id="bImgInlineAspect"></div>
+        <div id="bImgOptMediaSlot"></div>
+        <div class="bw-step-nav" id="bWizNav-image-prompt"></div>
       </div>
 
-      <div class="card">
+      <div class="card" id="bImgMediaCard" data-bw-panel="media">
         <div class="step-hd">
-          <div class="step-t"><span class="step-n">2</span>参考图 / 局部重绘</div>
+          <div class="step-t"><span class="step-n" id="bImgMediaStepNum">02</span>参考图与底图（可选 · 支持锁脸或换装）</div>
           <span class="badge b-green" id="bImgEngineBadge">检测生图底座...</span>
         </div>
-        <div class="seg" id="bImgSubSeg" style="margin-bottom:9px;">
-          <button class="seg-item active" data-val="standard" onclick="setImgSubmode('standard')">文生 / 多图合拍</button>
-          <button class="seg-item" data-val="inpaint" onclick="setImgSubmode('inpaint')">局部重绘 / FaceFix</button>
+        <div class="hidden" aria-hidden="true" data-beg-hidden-tech>
+          <div class="seg" id="bImgSubSeg">
+            <button class="seg-item active" data-val="standard" onclick="setImgSubmode('standard')">文生 / 多图合拍</button>
+            <button class="seg-item" data-val="inpaint" onclick="setImgSubmode('inpaint')">局部重绘 / FaceFix</button>
+          </div>
+          <div class="sub" id="bImgEngineNote">优先使用原生 H3-Image (4–16MP)，局部重绘自动选用 Ref2VA 底座。</div>
         </div>
-        <div class="sub" id="bImgEngineNote" style="margin:-2px 0 9px;line-height:1.45;">优先使用原生 H3-Image (4–16MP)，局部重绘自动选用 Ref2VA 底座。</div>
         <div id="bi-inp-box" class="stack hidden" style="gap:8px;margin-bottom:9px;">
           <div class="g2">
             <div class="drop" id="bImgCanvasDrop" onclick="pickFile('imgCanvas')"><div style="font-weight:600;">待修改底图 (--canvas)</div><div class="sub">PNG / JPG</div></div>
@@ -692,18 +771,21 @@
           <div class="sub">支持锁脸、换装或多人合影</div>
         </div>
         <div class="ref-list" id="bImgRefList"></div>
-        <div style="margin-top:8px;">
+        <div class="hidden" aria-hidden="true" data-beg-hidden-tech>
           <div class="refmod-bar">
             <span class="badge b-blue">RefMod</span>
-            <select id="biRefmodSel" style="flex:1;background:var(--surface);padding:5px 8px;font-size:12px;"></select>
+            <select id="biRefmodSel"></select>
             <button type="button" class="btn btn-sm" onclick="addRefmodFromSelect('image','biRefmodSel')">+ 挂载</button>
             <button type="button" class="btn btn-sm btn-blue" onclick="openRefmodModal('image')">新建</button>
-            <button type="button" class="btn btn-sm" onclick="deleteSelectedRefmod('biRefmodSel')" title="从磁盘永久删除当前选中的 RefMod 文件">删除</button>
+            <button type="button" class="btn btn-sm" onclick="deleteSelectedRefmod('biRefmodSel')">删除</button>
           </div>
-          <div class="pill-row" id="biRefmodList" style="margin-top:6px;"></div>
+          <div class="pill-row" id="biRefmodList"></div>
         </div>
+        <div class="bw-step-nav" id="bWizNav-image-media"></div>
       </div>
 
+      <div id="bIntentCard-image" data-bw-panel="finish"></div>
+      <div class="hidden" aria-hidden="true" data-beg-hidden-tech>
       <div class="card stack" style="gap:11px;">
         <div class="step-hd" style="margin-bottom:0;">
           <div class="step-t"><span class="step-n">3</span>比例、清晰度与 LoRA</div>
@@ -752,7 +834,7 @@
           </div>
         </div>
         <div>
-          <div class="lbl">风格 LoRA（可选）</div>
+          <div class="lbl"><span>风格 LoRA（可选）</span><button type="button" class="btn-go-workshop" onclick="openPresetWorkshop('image')">⚡ 去配置中心定制 ➔</button></div>
           <div style="display:flex;gap:8px;align-items:center;min-width:0;">
             <select id="bImgLora" onchange="syncImgField('lora', this.value)" style="flex:1 1 0%;min-width:0;"></select>
             <input type="number" id="bImgLoraStr" class="mono" value="0.8" step="0.1" min="0" max="2.0" style="width:66px;flex-shrink:0;" title="LoRA 强度" oninput="syncImgField('loraStr', this.value)" />
@@ -779,6 +861,7 @@
           </select>
         </div>
       </div>
+      </div>
     </div>
 
     <!-- ===== BEGINNER: NATIVE UPSCALER ===== -->
@@ -799,6 +882,8 @@
           <div class="step-t"><span class="step-n">2</span>选择超分引擎与倍率</div>
           <button type="button" class="btn btn-sm" onclick="openModal('modelsModal')">下载超分模型</button>
         </div>
+        <div id="bUpscaleSimpleCards"></div>
+        <div class="hidden" aria-hidden="true" data-beg-hidden-tech>
         <div class="g2">
           <div>
             <div class="lbl"><span>超分引擎 (<code class="mono">--upscaler</code>)</span></div>
@@ -840,60 +925,69 @@
             </select>
           </div>
         </div>
+        </div>
       </div>
     </div>
 
-    <!-- Pro-to-Beginner Sync Notice + Real-Time Conflict Guard (Beginner) -->
-    <div class="sync-note hidden" id="bProSyncNote">
-      <span id="bProSyncTxt">当前沿用专业模式流派参数（已开启显存安全保护）</span>
-      <button class="btn btn-sm" onclick="resetBeginnerAuto()">恢复新手自动</button>
-    </div>
-    <div class="conflict-box hidden" id="bConflictBox"></div>
-
-    <!-- Real-Hardware OOM Guard Bar (Beginner) -->
-    <div class="oom-bar" id="bOomBar">
-      <div class="oom-txt-col">
-        <span id="bOomTxt">正在检测显卡与内存状态...</span>
-        <div class="oom-policy mono hidden" id="bOomPolicy"></div>
+    <!-- Wizard Footer (Only visible on final step for Video/Swap/Image, or always for Upscale) -->
+    <div id="bWizFooter" class="stack" style="gap:10px;">
+      <div class="sync-note hidden" id="bProSyncNote">
+        <span id="bProSyncTxt">当前沿用专业模式流派参数（已开启显存安全保护）</span>
+        <button class="btn btn-sm" onclick="resetBeginnerAuto()">恢复新手自动</button>
       </div>
-      <button class="btn btn-sm hidden" id="bOomFix" onclick="autoFixOom()">一键防爆</button>
-    </div>
+      <div class="conflict-box hidden" id="bConflictBox"></div>
 
-    <!-- Batch Count, Seed Strategy & Optional Output Filename (Beginner) -->
-    <div class="batch-bar">
-      <label>连跑次数
-        <select id="bBatchCount" class="mono" onchange="syncBatchField('count', this.value)">
-          <option value="1" selected>×1</option>
-          <option value="2">×2</option>
-          <option value="3">×3</option>
-          <option value="4">×4</option>
-          <option value="5">×5</option>
-          <option value="6">×6</option>
-          <option value="8">×8</option>
-          <option value="10">×10</option>
-        </select>
-      </label>
-      <label id="bBatchSeedWrap" class="hidden">种子策略
-        <select id="bBatchSeedMode" onchange="syncBatchField('seedMode', this.value)">
-          <option value="random">随机抽卡</option>
-          <option value="increment">递增种子</option>
-          <option value="same">固定同种子</option>
-        </select>
-      </label>
-      <input type="text" id="bOutName" placeholder="自定义文件名（可选，如 ep01/shot01）" oninput="syncBatchField('outName', this.value)" />
-    </div>
+      <div class="oom-bar" id="bOomBar">
+        <div class="oom-txt-col">
+          <span id="bOomTxt">正在检测显卡与内存状态...</span>
+          <div class="oom-policy mono hidden" id="bOomPolicy"></div>
+        </div>
+        <button class="btn btn-sm hidden" id="bOomFix" onclick="autoFixOom()">一键防爆</button>
+      </div>
 
-    <div class="model-readiness" id="bModelReadiness" role="status">
-      <span>正在检查当前模式的模型…</span>
-      <button type="button" class="btn btn-sm hidden" onclick="openModelReadinessDetails()">查看缺失项</button>
+      <div class="model-readiness" id="bModelReadiness" role="status">
+        <span>正在检查当前模式的模型…</span>
+        <button type="button" class="btn btn-sm hidden" onclick="openModelReadinessDetails()">查看缺失项</button>
+      </div>
+
+      <div class="cta-row">
+        <button type="button" class="btn bw-back-cta hidden" id="bWizBackFinish" onclick="pwWizPrev()">← 上一步</button>
+        <button class="btn-primary" id="bCta" disabled aria-describedby="bModelReadiness" onclick="submitGeneration()">开始人物替换</button>
+      </div>
+
+      <details class="bw-more-opt" id="bWizMoreOpt">
+        <summary>更多选项（连跑次数 / 文件名 / 加入队列）</summary>
+        <div class="bw-more-opt-body stack" style="gap:8px;">
+          <div class="batch-bar">
+            <label>连跑次数
+              <select id="bBatchCount" class="mono" onchange="syncBatchField('count', this.value)">
+                <option value="1" selected>×1</option>
+                <option value="2">×2</option>
+                <option value="3">×3</option>
+                <option value="4">×4</option>
+                <option value="5">×5</option>
+                <option value="6">×6</option>
+                <option value="8">×8</option>
+                <option value="10">×10</option>
+              </select>
+            </label>
+            <label id="bBatchSeedWrap" class="hidden">种子策略
+              <select id="bBatchSeedMode" onchange="syncBatchField('seedMode', this.value)">
+                <option value="random">随机抽卡</option>
+                <option value="increment">递增种子</option>
+                <option value="same">固定同种子</option>
+              </select>
+            </label>
+            <input type="text" id="bOutName" placeholder="自定义文件名（可选，如 ep01/shot01）" oninput="syncBatchField('outName', this.value)" />
+          </div>
+          <button type="button" class="btn-queue-add" id="bQueueAdd" disabled aria-describedby="bModelReadiness" title="将当前参数加入批量队列，不打断正在运行的任务" onclick="submitGeneration(false, true)">+ 加入队列</button>
+        </div>
+      </details>
     </div>
-    <div class="cta-row">
-      <button class="btn-primary" id="bCta" disabled aria-describedby="bModelReadiness" onclick="submitGeneration()">开始人物替换</button>
-      <button type="button" class="btn-queue-add" id="bQueueAdd" disabled aria-describedby="bModelReadiness" title="将当前参数加入批量队列，不打断正在运行的任务" onclick="submitGeneration(false, true)">+ 加入队列</button>
     </div>
   </div>
 
-  <div id="begStageHost"></div>
+  <div id="begStageHost" class="bw-gallery-section"></div>
 </main>
 
 <!-- ========================================================================= -->
@@ -916,8 +1010,9 @@
         <div class="pipe-hd">
           <div class="step-t"><span class="pipe-tag mono">01</span>流派、模型与底座</div>
           <div style="display:flex;gap:5px;flex-wrap:wrap;">
-            <button class="btn btn-sm" onclick="saveCurrentAsRecipe()">存为配方</button>
-            <button class="btn btn-sm btn-blue" onclick="openModal('comfyModal')">导入 ComfyUI</button>
+            <button type="button" class="btn btn-sm btn-go-workshop" onclick="openPresetWorkshop('video')">⚡ 配置中心</button>
+            <button type="button" class="btn btn-sm btn-blue" onclick="pwOpenProCaptureModal('video')" title="把当前专业模式的完整 5 槽参数打包成通用配置卡，供新手模式一键使用或分享">💾 打包存为配置</button>
+            <button type="button" class="btn btn-sm" onclick="pwOpenUniversalImporter('video')">📥 导入配置 / ComfyUI</button>
             <button class="btn btn-sm" onclick="openModal('modelsModal')">模型管家</button>
           </div>
         </div>
@@ -1040,6 +1135,7 @@
             <button type="button" class="btn btn-sm" onclick="openPromptGuideModal('video')">提示词参考</button>
             <button class="btn btn-sm" onclick="insertCutSymbol()" title="插入 || 分窗符：仅在需要分段接力生成时使用；不加 || 默认整段一次直出">+ ||</button>
             <button class="btn btn-sm" onclick="fillVidTemplate()">官方模板</button>
+            <button type="button" class="btn btn-sm" onclick="unloadLocalLlmVram(this)" title="释放本地大模型（LM Studio / Ollama）占用的显存与内存">🧹 释显存</button>
             <button class="btn btn-sm btn-blue" onclick="aiVideoPrompt(this)">AI 写词 / 扩写</button>
           </div>
         </div>
@@ -1064,6 +1160,13 @@
               <div style="font-size:12.5px;font-weight:600;">+ 添加参考图(≤9) / 参考视频(≤16) / 参考音频(≤16)</div>
             </div>
             <div class="ref-list" id="pVidMultiList"></div>
+            <details class="fold" style="margin-top:8px;">
+              <summary><span>可选：首尾帧锚点（支持搭配 FL2VA 底座）</span></summary>
+              <div class="g2" style="margin-top:8px;">
+                <div class="drop" id="pMultiFirstDrop" onclick="pickFile('vidFirst')"><div style="font-weight:600;">起始首帧图</div><div class="sub">画面起点</div></div>
+                <div class="drop" id="pMultiLastDrop" onclick="pickFile('vidLast')"><div style="font-weight:600;">结束尾帧图</div><div class="sub">画面终点</div></div>
+              </div>
+            </details>
           </div>
           <div id="pv-fl-box" class="g2 hidden">
             <div class="drop" id="pVidFirstDrop" onclick="pickFile('vidFirst')"><div style="font-weight:600;">起始首帧图</div><div class="sub">--first-frame</div></div>
@@ -1095,8 +1198,11 @@
             </div>
             <div class="shots-gref-box" id="pShotsGlobalRefsBox">
               <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-                <span style="font-size:12px;font-weight:600;color:var(--ink-2);">全局参考图（角色 / 场景底图 · 可与首尾帧混用）</span>
-                <button type="button" class="btn btn-sm" onclick="pickFile('shotsGlobalRef')">+ 添加全局参考图</button>
+                <span style="font-size:12px;font-weight:600;color:var(--ink-2);">全局参考图 / 音色（角色底图 · 跨镜音色一致性）</span>
+                <div style="display:flex;gap:5px;flex-wrap:wrap;">
+                  <button type="button" class="btn btn-sm" onclick="pickFile('shotsGlobalRef')">+ 添加全局参考图</button>
+                  <button type="button" class="btn btn-sm" onclick="pickFile('shotsGlobalAudio')">+ 添加全局音色</button>
+                </div>
               </div>
               <div class="ref-list hidden" id="pShotsGlobalRefsList"></div>
             </div>
@@ -1400,6 +1506,7 @@
                 <option value="taylor">taylor</option>
                 <option value="reuse">reuse</option>
                 <option value="reuse+tea">reuse+tea</option>
+                <option value="liteca">liteca (≥10步ODE外推 · v0.5.24+)</option>
               </select>
             </div>
           </div>
@@ -1447,7 +1554,7 @@
             </div>
           </div>
           <div class="field-hint hidden" id="pvSparkHint" style="margin-top:-4px;"></div>
-          <div class="g2">
+          <div class="g3">
             <div>
               <div class="lbl">DnA 参考缓存 (--ref-cache)</div>
               <select id="pvRefCache" onchange="markProCustom();schedulePreview()">
@@ -1461,6 +1568,14 @@
               <select id="pvSparkReblockReuse" onchange="syncSparkReblockReuse('video', this.value)">
                 <option value="on">复用上步块序 (on · 默认)</option>
                 <option value="off">每步重算块序 (off · 少步调优)</option>
+              </select>
+            </div>
+            <div>
+              <div class="lbl">频谱加速 (--spectral)</div>
+              <select id="pvSpectral" onchange="markProCustom();enforceManualFoolproofing();schedulePreview()">
+                <option value="off">关闭</option>
+                <option value="on">开启 · 频域渐进加速 (v0.5.23+)</option>
+                <option value="speed">极速 · 含参考频域压缩 (v0.5.24+)</option>
               </select>
             </div>
           </div>
@@ -1545,6 +1660,14 @@
               </div>
             </div>
             <div id="pvLuBindHint" class="sub" style="margin-top:-2px;"></div>
+            <div id="pvLuStepsRow" class="hidden">
+              <div class="lbl">TaoMate-RefVSR 放大步数 (<code class="mono">:steps=</code>)</div>
+              <select id="pvLuSteps" onchange="syncLatentUpscale('video','steps',this.value)">
+                <option value="0">引擎默认 (2步)</option>
+                <option value="1">1 步 (极速)</option>
+                <option value="2">2 步 (默认精细)</option>
+              </select>
+            </div>
             <div id="pvLuSplitRow" class="g3">
               <div><div class="lbl">一段低分步数 S1 (留空自动)</div><input type="number" class="mono" id="pvLuS1" value="" placeholder="自动" min="0" max="32" oninput="syncLatentUpscale('video','s1',this.value)" /></div>
               <div><div class="lbl">二段高分步数 S2 (留空自动)</div><input type="number" class="mono" id="pvLuS2" value="" placeholder="自动" min="0" max="32" oninput="syncLatentUpscale('video','s2',this.value)" /></div>
@@ -1638,9 +1761,15 @@
       <section class="card" id="ps-1">
         <div class="pipe-hd">
           <div class="step-t"><span class="pipe-tag mono">01</span>换人 / 编辑引擎与底座</div>
-          <button class="btn btn-sm" onclick="openModal('modelsModal')">模型管家</button>
+          <div style="display:flex;gap:5px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-sm btn-go-workshop" onclick="openPresetWorkshop('swap')">⚡ 配置中心</button>
+            <button type="button" class="btn btn-sm btn-blue" onclick="pwOpenProCaptureModal('swap')" title="把当前专业换人完整参数打包成配置卡">💾 打包存为配置</button>
+            <button type="button" class="btn btn-sm" onclick="pwOpenUniversalImporter('swap')">📥 导入配置</button>
+            <button class="btn btn-sm" onclick="openModal('modelsModal')">模型管家</button>
+          </div>
         </div>
         <div class="stack" style="gap:10px;">
+          <div id="proPresetBar-swap" class="pw-pro-bar"></div>
           <div class="seg" id="pSwapEngineSeg">
             <button class="seg-item active" data-val="ref2va" onclick="setSwapEngine('ref2va')">Ref2VA 经典换人</button>
             <button class="seg-item" data-val="viggle_swap" onclick="setSwapEngine('viggle_swap')">Viggle 换人 (6步)</button>
@@ -1722,6 +1851,7 @@
           <div class="step-t"><span class="pipe-tag mono">02</span><span id="psStep2Title">角色图、原视频与定向指令</span></div>
         </div>
         <div class="stack" style="gap:10px;">
+          <div id="pSwapGuideBanner"></div>
           <div class="g2">
             <div class="drop" id="pSwapRoleDrop" onclick="pickFile('swapRole')">
               <div class="swatch" style="background:#2563EB;" data-i18n-key="badge.character">角色</div>
@@ -1827,6 +1957,7 @@
               <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;">
                 <button type="button" class="btn btn-sm" onclick="openPromptGuideModal('swap')">提示词参考</button>
                 <button type="button" class="btn btn-sm" id="psFillTplBtn" onclick="fillSwapTemplate()">结构模板</button>
+                <button type="button" class="btn btn-sm" onclick="unloadLocalLlmVram(this)" title="释放本地大模型（LM Studio / Ollama）占用的显存与内存">🧹 释显存</button>
                 <button type="button" class="btn btn-sm btn-blue" id="psWatchPromptBtn" onclick="aiWatchSwapPrompt(this)">AI 看片写词</button>
                 <button type="button" class="btn btn-sm btn-blue" id="psPolishBtn" onclick="aiPolishSwap(this)">AI 写词 / 扩写</button>
                 <button type="button" class="btn btn-sm" id="psResetPromptBtn" onclick="resetSwapCustomPrompt()">重置为自动拼接</button>
@@ -1946,7 +2077,7 @@
               </select>
             </div>
           </div>
-          <div class="g2">
+          <div class="g3">
             <div>
               <div class="lbl">Spark 块序复用 (--spark-reblock-reuse)</div>
               <select id="psSparkReblockReuse" onchange="syncSparkReblockReuse('swap', this.value)">
@@ -1961,6 +2092,14 @@
                 <option value="warmup">warmup (无缝预热 · 降接缝跳变)</option>
                 <option value="pin">pin (锁定历史帧)</option>
                 <option value="average">average (金字塔平均)</option>
+              </select>
+            </div>
+            <div>
+              <div class="lbl">频谱加速 (--spectral)</div>
+              <select id="psSpectral" onchange="enforceManualFoolproofing();schedulePreview()">
+                <option value="off">关闭</option>
+                <option value="on">开启 · 频域渐进加速 (v0.5.23+)</option>
+                <option value="speed">极速 · 含参考频域压缩 (v0.5.24+)</option>
               </select>
             </div>
           </div>
@@ -2095,6 +2234,14 @@
               </div>
             </div>
             <div id="psLuBindHint" class="sub" style="margin-top:-2px;"></div>
+            <div id="psLuStepsRow" class="hidden">
+              <div class="lbl">TaoMate-RefVSR 放大步数 (<code class="mono">:steps=</code>)</div>
+              <select id="psLuSteps" onchange="syncLatentUpscale('swap','steps',this.value)">
+                <option value="0">引擎默认 (2步)</option>
+                <option value="1">1 步 (极速)</option>
+                <option value="2">2 步 (默认精细)</option>
+              </select>
+            </div>
             <div id="psLuSplitRow" class="g3">
               <div><div class="lbl">一段低分步数 S1 (留空自动)</div><input type="number" class="mono" id="psLuS1" value="" placeholder="自动" min="0" max="32" oninput="syncLatentUpscale('swap','s1',this.value)" /></div>
               <div><div class="lbl">二段高分步数 S2 (留空自动)</div><input type="number" class="mono" id="psLuS2" value="" placeholder="自动" min="0" max="32" oninput="syncLatentUpscale('swap','s2',this.value)" /></div>
@@ -2188,10 +2335,16 @@
       <section class="card" id="pi-1">
         <div class="pipe-hd">
           <div class="step-t"><span class="pipe-tag mono">01</span>生图底座与 2D VAE</div>
-          <span class="badge b-green" id="pImgEngineBadge">检测生图底座...</span>
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+            <button type="button" class="btn btn-sm btn-go-workshop" onclick="openPresetWorkshop('image')">⚡ 配置中心</button>
+            <button type="button" class="btn btn-sm btn-blue" onclick="pwOpenProCaptureModal('image')" title="把当前专业生图完整参数打包成配置卡">💾 打包存为配置</button>
+            <button type="button" class="btn btn-sm" onclick="pwOpenUniversalImporter('image')">📥 导入配置</button>
+            <span class="badge b-green" id="pImgEngineBadge">检测生图底座...</span>
+          </div>
         </div>
         <div class="sub" id="pImgEngineNote" style="margin:-6px 0 10px;line-height:1.5;">默认优先调用原生 H3-Image (6步 PDD · 4–16MP)，仅本机未安装时自动向下兼容降级为视频底座出单帧。</div>
         <div class="stack" style="gap:10px;">
+          <div id="proPresetBar-image" class="pw-pro-bar"></div>
           <div class="g2">
             <div>
               <div class="lbl">生图主模型</div>
@@ -2622,12 +2775,18 @@
 <!-- ================= SHARED RIGHT STAGE TEMPLATE ================= -->
 <template id="tplStage">
   <div class="stage-card">
+    <div id="stageCollapsedBar" class="stage-collapsed-bar hidden">
+      <button type="button" class="btn btn-sm" onclick="toggleStagePreviewCollapse(false)">展开预览</button>
+      <span class="sub">预览画面已收起（自动记忆，下次启动保持收起）</span>
+    </div>
+    <div id="stagePreviewWrap">
     <!-- STAGE A: SWAP COMPARE -->
     <div id="st-swap">
       <div class="stage-bar" style="margin-bottom:11px;">
-        <div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <strong style="font-size:14.5px;">换人对比舞台</strong>
-          <span class="sub mono" id="stSwapMeta" style="margin-left:8px;"></span>
+          <button type="button" class="btn btn-sm stage-fold-btn" style="padding:2px 8px;" onclick="toggleStagePreviewCollapse(true)" title="收起预览画面（下次启动自动保持收起）">收起预览</button>
+          <span class="sub mono" id="stSwapMeta"></span>
         </div>
         <div style="display:flex;gap:6px;align-items:center;">
           <div class="seg" style="padding:2px;">
@@ -2715,9 +2874,10 @@
     <!-- STAGE B: VIDEO CINEMA -->
     <div id="st-video" class="hidden">
       <div class="stage-bar" style="margin-bottom:11px;">
-        <div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <strong style="font-size:14.5px;">视频成片舞台</strong>
-          <span class="sub mono" id="stVidMeta" style="margin-left:8px;"></span>
+          <button type="button" class="btn btn-sm stage-fold-btn" style="padding:2px 8px;" onclick="toggleStagePreviewCollapse(true)" title="收起预览画面（下次启动自动保持收起）">收起预览</button>
+          <span class="sub mono" id="stVidMeta"></span>
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
           <button class="btn btn-sm hidden" id="stVidLastFrame" onclick="extractLastFrameToVideo()">尾帧 → 续拍首帧</button>
@@ -2743,9 +2903,10 @@
     <!-- STAGE C: PHOTO LIGHTBOX + CROSS-WORKFLOW HANDOFF -->
     <div id="st-image" class="hidden">
       <div class="stage-bar" style="margin-bottom:11px;">
-        <div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <strong style="font-size:14.5px;">超清摄影灯箱</strong>
-          <span class="sub mono" id="stImgMeta" style="margin-left:8px;"></span>
+          <button type="button" class="btn btn-sm stage-fold-btn" style="padding:2px 8px;" onclick="toggleStagePreviewCollapse(true)" title="收起预览画面（下次启动自动保持收起）">收起预览</button>
+          <span class="sub mono" id="stImgMeta"></span>
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
           <button class="btn btn-sm hidden" id="stImgToSwap" onclick="handoffImage('swap')">→ 送去换人</button>
@@ -2772,9 +2933,10 @@
     <!-- STAGE D: NATIVE UPSCALER OUTPUT -->
     <div id="st-upscale" class="hidden">
       <div class="stage-bar" style="margin-bottom:11px;">
-        <div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <strong style="font-size:14.5px;">原生高清超分舞台</strong>
-          <span class="sub mono" id="stUpMeta" style="margin-left:8px;"></span>
+          <button type="button" class="btn btn-sm stage-fold-btn" style="padding:2px 8px;" onclick="toggleStagePreviewCollapse(true)" title="收起预览画面（下次启动自动保持收起）">收起预览</button>
+          <span class="sub mono" id="stUpMeta"></span>
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
           <button class="btn btn-sm hidden" id="stUpReuse" onclick="reuseActiveStageMeta()">复用参数</button>
@@ -2873,24 +3035,31 @@
         <div id="stParamsBody-upscale"></div>
       </details>
     </div>
+    </div>
 
     <!-- Recent Gallery -->
     <div>
       <div class="lbl" style="margin-bottom:7px;">
-        <span id="galTitle">最近作品（点击回看 / 复用参数）</span>
+        <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+          <span id="galTitle">最近作品（点击回看 / 复用参数）</span>
+          <button type="button" class="btn btn-sm" id="galCollapseBtn" style="padding:2px 8px;" onclick="toggleGalleryCollapse()"><span id="galCollapseBtnTxt">收起历史</span></button>
+        </div>
         <div style="display:flex;gap:5px;align-items:center;">
-          <button type="button" class="btn btn-sm gal-filter-btn" id="galStarFilterBtn" style="padding:2px 8px;" onclick="toggleGalleryStarFilter()">★ 仅看收藏</button>
+          <button type="button" class="btn btn-sm gal-filter-btn" id="galStarFilterBtn" style="padding:2px 8px;" onclick="toggleGalleryStarFilter()"><span>仅看收藏</span></button>
           <button type="button" class="btn btn-sm" style="padding:2px 8px;" onclick="openLastTaskLog()">运行日志</button>
           <button type="button" class="btn btn-sm" style="padding:2px 8px;" onclick="openOutputFolder()">打开输出目录</button>
         </div>
       </div>
-      <div class="gal-row" id="galRow">
-        <div class="sub" style="grid-column:1/-1;text-align:center;padding:14px;">暂无历史作品</div>
-      </div>
-      <div id="galPager" class="gal-pager hidden">
-        <button type="button" class="btn btn-sm" id="galPrevBtn" onclick="setGalPage(-1, true)">上一页</button>
-        <span class="gal-pager-info mono" id="galPageInfo">1 / 1</span>
-        <button type="button" class="btn btn-sm" id="galNextBtn" onclick="setGalPage(1, true)">下一页</button>
+      <div id="galCollapsedBar" class="stage-collapsed-bar hidden"><button type="button" class="btn btn-sm" onclick="toggleGalleryCollapse(false)">展开历史</button><span class="sub">最近作品已收起（自动记忆，下次启动保持收起）</span></div>
+      <div id="galBodyWrap">
+        <div class="gal-row" id="galRow">
+          <div class="sub" style="grid-column:1/-1;text-align:center;padding:14px;">暂无历史作品</div>
+        </div>
+        <div id="galPager" class="gal-pager hidden">
+          <button type="button" class="btn btn-sm" id="galPrevBtn" onclick="setGalPage(-1, true)">上一页</button>
+          <span class="gal-pager-info mono" id="galPageInfo">1 / 1</span>
+          <button type="button" class="btn btn-sm" id="galNextBtn" onclick="setGalPage(1, true)">下一页</button>
+        </div>
       </div>
     </div>
   </div>
@@ -2955,7 +3124,7 @@
           <span class="sub">只读扫描 ComfyUI 子目录内 MiniMax-H3 文件，不复制、不建硬链接、不改原目录结构</span>
         </div>
         <div style="display:flex;gap:7px;">
-          <input type="text" id="mgrDirInput" placeholder="如 D:\Tela_Models 或 C:\ComfyUI\models" style="flex:1;background:var(--surface);" />
+          <input type="text" id="mgrDirInput" placeholder="如 /home/user/Tela_Models 或 C:\ComfyUI\models" style="flex:1;background:var(--surface);" />
           <button class="btn btn-sm" onclick="browseFolder('mgrDirInput')">浏览</button>
           <button type="button" class="btn btn-sm" onclick="scanModelDirectory()">扫描目录</button>
           <button type="button" class="btn btn-sm btn-blue" onclick="applyComfyDir()">关联目录</button>
@@ -3102,7 +3271,7 @@
 <!-- MODAL 4: GLOBAL SETTINGS                                                  -->
 <!-- ========================================================================= -->
 <div class="mask" id="settingsModal" onclick="if(event.target===this)closeModal('settingsModal')">
-  <div class="modal" style="max-width:650px;">
+  <div class="modal" style="max-width:860px;width:min(860px,94vw);">
     <div class="modal-h">
       <div style="font-size:15.5px;font-weight:700;">全局设置</div>
       <button class="btn btn-sm" onclick="closeModal('settingsModal')" data-i18n-key="action.close">关闭</button>
@@ -3195,13 +3364,18 @@
             <span class="vtcard-v mono" id="vtCusVal">自填 GB</span>
             <span class="vtcard-s">精准微调上限</span>
           </button>
+          <button type="button" class="vtcard" data-mode="unlimited" onclick="selectVramBudgetMode('unlimited')">
+            <span class="vtcard-t">不限制</span>
+            <span class="vtcard-v mono" id="vtUnlVal">原生直管</span>
+            <span class="vtcard-s">容器/独享满驻留</span>
+          </button>
         </div>
         <div class="hidden" id="cfgVramCustomRow" style="display:flex;align-items:center;gap:8px;padding-top:2px;">
           <span style="font-size:12px;color:var(--ink-2);white-space:nowrap;">手动预算 (GB)：</span>
           <input type="number" class="mono" id="cfgVramCustomGb" min="3.0" max="96.0" step="0.5" placeholder="例如 22" style="width:110px;background:var(--surface);" oninput="updateCustomVramBadge()" />
           <span class="sub mono" id="cfgVramCustomRange">范围：3.0 ~ 30.5 GB</span>
         </div>
-        <div class="sub" style="line-height:1.45;">安全线不是简单按固定百分比，而是按「物理总显存 − Windows 桌面占用 − 安全缓冲」算出；可随时切换档位或自填数值，视频 / 换人 / 生图全局生效。</div>
+        <div class="sub" style="line-height:1.45;">安全线不是简单按固定百分比，而是按「物理总显存 − 系统/桌面占用 − 安全缓冲」算出；可随时切换档位或自填数值，视频 / 换人 / 生图全局生效。</div>
       </div>
       <div class="cfg-section" style="margin:0;">
         <div class="lbl" style="margin:0;">
@@ -3261,6 +3435,32 @@
           </select>
           <div class="sub" style="margin-top:4px;line-height:1.45;">v0.5.22+ 支持 TAEH3 神经网络实时预览；选择 auto 时本中台会先检测本地是否已安装 TAEH3 权重，未安装自动走线性预览避免国内联网卡顿。</div>
         </div>
+        <div class="g2" style="align-items:start;">
+          <div>
+            <div class="lbl" title="--video-codec"><span>视频编码器 (<code class="mono">--video-codec</code>)</span></div>
+            <select id="cfgVideoCodec" style="height:37px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+              <option value="libx264">libx264（默认逐位无损）</option>
+              <option value="auto">auto（自动优先 NVENC，失败回退）</option>
+              <option value="h264_nvenc">h264_nvenc（NVIDIA 硬件加速 · v0.5.24+）</option>
+            </select>
+          </div>
+          <div>
+            <div class="lbl" title="--video-preset"><span>编码速度预设 (<code class="mono">--video-preset</code>)</span></div>
+            <select id="cfgVideoPreset" style="height:37px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+              <option value="">引擎默认（NVENC 自动 p4）</option>
+              <option value="p1">p1</option>
+              <option value="p2">p2</option>
+              <option value="p3">p3</option>
+              <option value="p4">p4</option>
+              <option value="p5">p5</option>
+              <option value="p6">p6</option>
+              <option value="p7">p7</option>
+              <option value="fast">fast</option>
+              <option value="medium">medium</option>
+              <option value="slow">slow</option>
+            </select>
+          </div>
+        </div>
       </div>
       <div style="border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:var(--soft);display:flex;flex-direction:column;gap:8px;">
         <div class="lbl" style="margin:0;">
@@ -3280,21 +3480,57 @@
       <!-- Tab 2: AI & FFmpeg -->
       <div class="cfg-pane hidden" id="cfgPane-ai">
         <div class="cfg-section">
-          <div class="lbl" style="margin:0;"><span>AI 写词 / 视觉识别接口（OpenAI 兼容，留空可纯离线使用）</span></div>
-          <input type="text" id="cfgLlmBase" placeholder="Base URL，如 https://open.bigmodel.cn/api/paas/v4 或 http://localhost:11434/v1" />
-          <div class="g2">
-            <input type="password" id="cfgLlmKey" placeholder="API Key（留空保持已存密钥不变）" />
+          <div class="lbl" style="margin:0;"><span>AI 写词 / 视觉识别接口（支持自动直连本机 AI Agent 或手动填 API）</span></div>
+          <div class="seg" id="cfgLlmProviderSeg">
+            <button type="button" class="seg-item" data-val="local_agent" onclick="setLlmProviderMode('local_agent')">本地 AI Agent（免填 API）</button>
+            <button type="button" class="seg-item active" data-val="api" onclick="setLlmProviderMode('api')">手动 API 接口</button>
+          </div>
+          <div id="cfgLlmLocalBox" class="la-box hidden">
+            <div class="la-toolbar">
+              <span class="sub">自动识别本机已装 AI Agent，无需手动填写 API Key</span>
+              <button type="button" class="btn btn-sm" id="btnScanLocalAgents" onclick="scanLocalAiAgents(this, true)">扫描本机 Agent</button>
+            </div>
+            <div id="cfgLocalAgentList" class="la-grid"></div>
             <div style="display:flex;gap:5px;">
-              <input type="text" id="cfgLlmModel" list="llmModelsDatalist" placeholder="视觉模型名，如 glm-4.5v" style="flex:1;" />
-              <datalist id="llmModelsDatalist"></datalist>
-              <button class="btn btn-sm" onclick="fetchLlmModels(this)">拉取</button>
+              <input type="text" id="cfgLocalAgentModel" list="localAgentModelsDatalist" placeholder="可选：指定模型（留空使用该 Agent 默认模型）" style="flex:1;" />
+              <datalist id="localAgentModelsDatalist"></datalist>
+            </div>
+          </div>
+          <div id="cfgLlmApiBox" style="display:flex;flex-direction:column;gap:8px;">
+            <div class="api-preset-bar">
+              <span class="sub" style="margin-right:2px;">常用服务商一键填入：</span>
+              <button type="button" class="api-preset-pill" onclick="applyLlmApiPreset('doubao')">豆包 · 火山方舟</button>
+              <button type="button" class="api-preset-pill" onclick="applyLlmApiPreset('deepseek')">DeepSeek</button>
+              <button type="button" class="api-preset-pill" onclick="applyLlmApiPreset('zhipu')">智谱 GLM（看图推荐）</button>
+              <button type="button" class="api-preset-pill" onclick="applyLlmApiPreset('qwen')">通义千问 Qwen</button>
+              <button type="button" class="api-preset-pill" onclick="applyLlmApiPreset('kimi')">Kimi 月之暗面</button>
+              <button type="button" class="api-preset-pill" onclick="applyLlmApiPreset('siliconflow')">硅基流动</button>
+              <button type="button" class="api-preset-pill" onclick="applyLlmApiPreset('openrouter')">OpenRouter</button>
+              <button type="button" class="api-preset-pill" onclick="applyLlmApiPreset('ollama')">Ollama 本地</button>
+            </div>
+            <input type="text" id="cfgLlmBase" placeholder="Base URL，如 https://open.bigmodel.cn/api/paas/v4 或 http://localhost:11434/v1" />
+            <div class="g2">
+              <input type="password" id="cfgLlmKey" placeholder="API Key（留空保持已存密钥不变）" />
+              <div style="display:flex;gap:5px;">
+                <input type="text" id="cfgLlmModel" list="llmModelsDatalist" placeholder="视觉模型名，如 glm-4.5v" style="flex:1;" />
+                <datalist id="llmModelsDatalist"></datalist>
+                <button class="btn btn-sm" onclick="fetchLlmModels(this)">拉取</button>
+              </div>
             </div>
           </div>
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-            <label style="font-size:12px;color:var(--ink-2);display:flex;align-items:center;gap:6px;cursor:pointer;">
-              <input type="checkbox" id="cfgLlmAuto" checked /> 上传换人素材后自动触发 AI 识别
-            </label>
-            <button class="btn btn-sm btn-blue" onclick="testLlmConn(this)">测试连通性</button>
+            <div style="display:flex;flex-direction:column;gap:5px;">
+              <label style="font-size:12px;color:var(--ink-2);display:flex;align-items:center;gap:6px;cursor:pointer;">
+                <input type="checkbox" id="cfgLlmAuto" checked /> 上传换人素材后自动触发 AI 识别
+              </label>
+              <label style="font-size:12px;color:var(--ink-2);display:flex;align-items:center;gap:6px;cursor:pointer;">
+                <input type="checkbox" id="cfgLlmAutoUnload" /> AI 写词/看图后自动卸载本地大模型释放显存（LM Studio / Ollama）
+              </label>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              <button type="button" class="btn btn-sm" onclick="unloadLocalLlmVram(this)" title="立即卸载 Ollama / LM Studio 占用的显存，防止 Tela 显存不足">🧹 释放模型显存</button>
+              <button class="btn btn-sm btn-blue" onclick="testLlmConn(this)">测试连通性</button>
+            </div>
           </div>
           <div class="sub" id="cfgLlmStatus"></div>
         </div>
@@ -3379,14 +3615,14 @@
       <!-- Tab 5: About Tela Studio -->
       <div class="cfg-pane hidden" id="cfgPane-about">
         <div class="official-profile-card">
-          <img src="/static/assets/author_avatar.png?v=0.5.3" alt="Shawll (panxxpan)" class="official-avatar" id="aboutAuthorAvatar" data-i18n-skip />
+          <img src="/static/assets/author_avatar.png?v=0.5.7" alt="Shawll (panxxpan)" class="official-avatar" id="aboutAuthorAvatar" data-i18n-skip />
           <div class="official-profile-main">
             <div class="official-profile-head">
               <strong class="mono official-author-name" id="aboutAuthorName" data-i18n-skip>Shawll (panxxpan)</strong>
               <span class="badge b-blue">原作者 · 永久免费开源</span>
             </div>
             <div class="about-ver-row">
-              <span class="mono sub" id="aboutVerLine" data-i18n-skip>Tela Studio v0.5.3 · Best Engine: tela v0.5.22</span>
+              <span class="mono sub" id="aboutVerLine" data-i18n-skip>Tela Studio v0.5.7 · Best Engine: tela v0.5.25</span>
               <span class="badge b-green" id="aboutIntegrityBadge">✓ 校验通过</span>
             </div>
             <div class="official-social-links">
@@ -3555,7 +3791,7 @@
           <button type="button" class="btn btn-sm" id="btnCheckUpdate" onclick="checkStudioUpdate(true)">立即检查</button>
         </div>
         <div class="upd-ver-row">
-          <span>当前版本 <code class="mono" id="updCurVer" data-i18n-skip>v0.5.3</code></span>
+          <span>当前版本 <code class="mono" id="updCurVer" data-i18n-skip>v0.5.7</code></span>
           <span>最新版本 <code class="mono" id="updLatVer" data-i18n-skip>--</code></span>
           <span class="sub mono" id="updCheckTime"></span>
         </div>
@@ -3583,10 +3819,10 @@
         </div>
         <div class="upd-ver-row">
           <span>当前本机引擎 <code class="mono" id="updTelaLocal">--</code></span>
-          <span>最佳兼容版本 <code class="mono" id="updTelaBest" data-i18n-skip>v0.5.22</code></span>
+          <span>最佳兼容版本 <code class="mono" id="updTelaBest" data-i18n-skip>v0.5.25</code></span>
           <span>完整功能最低要求 <code class="mono" id="updTelaMin" data-i18n-skip>v0.5.1</code></span>
         </div>
-        <div style="font-size:12.5px;line-height:1.5;color:var(--ink-2);" id="updTelaSummary">正在核对本机 bin/tela.exe 与最佳兼容版本...</div>
+        <div style="font-size:12.5px;line-height:1.5;color:var(--ink-2);" id="updTelaSummary">正在核对本机 Tela 引擎与最佳兼容版本...</div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-top:2px;">
           <a class="btn btn-sm" id="updTelaLink" href="https://github.com/sfumato-ai/tela/releases" target="_blank" rel="noopener">前往 Tela 官方 Releases ↗</a>
           <button type="button" class="btn btn-sm" onclick="closeModal('updateModal');openModal('modelsModal')">打开模型管家</button>
@@ -3879,7 +4115,7 @@
     </div>
     <div class="modal-b" style="gap:12px;">
       <div class="official-profile-card">
-        <img src="/static/assets/author_avatar.png?v=0.5.3" alt="Shawll (panxxpan)" class="official-avatar" id="officialAuthorAvatar" data-i18n-skip />
+        <img src="/static/assets/author_avatar.png?v=0.5.7" alt="Shawll (panxxpan)" class="official-avatar" id="officialAuthorAvatar" data-i18n-skip />
         <div class="official-profile-main">
           <div class="official-profile-head">
             <strong class="mono official-author-name" id="officialAuthorName" data-i18n-skip>Shawll (panxxpan)</strong>
@@ -3948,7 +4184,7 @@
 
       <div class="alarm-refund-card">
         <div class="alarm-author-row">
-          <img src="/static/assets/author_avatar.png?v=0.5.3" alt="Shawll (panxxpan)" class="alarm-avatar" id="alarmAuthorAvatar" data-i18n-skip />
+          <img src="/static/assets/author_avatar.png?v=0.5.7" alt="Shawll (panxxpan)" class="alarm-avatar" id="alarmAuthorAvatar" data-i18n-skip />
           <div class="alarm-author-meta">
             <div>本软件 Tela Studio 由原作者 <strong class="mono" data-i18n-skip>Shawll (panxxpan)</strong> 永久免费开源发布</div>
             <div class="official-social-links">
@@ -3993,6 +4229,11 @@
 <!-- @ Reference Autocomplete Popover -->
 <div class="ref-pop" id="refPop"></div>
 
+<!-- Global Preset Workshop Modals Host (Save / Universal Importer / Eiga Handoff) -->
+<div id="pwGlobalModalsHost"></div>
+<!-- Beginner Result Enlarged Lightbox Host -->
+<div id="bwLightboxHost"></div>
+
 <!-- Reference Image Lightbox -->
 <div class="lightbox" id="imgLightbox" onclick="closePreview()">
   <div class="lb-inner" onclick="event.stopPropagation()">
@@ -4025,10 +4266,12 @@
     "tela/workspaces/video-swap": "/static/js/workspaces/video-swap.js",
     "tela/components/stage-gallery": "/static/js/components/stage-gallery.js",
     "tela/workspaces/preflight-queue": "/static/js/workspaces/preflight-queue.js",
+    "tela/workspaces/preset-workshop": "/static/js/workspaces/preset-workshop.js",
+    "tela/workspaces/beginner-wizard": "/static/js/workspaces/beginner-wizard.js",
     "tela/main": "/static/js/main.js"
   }
 }
 </script>
-<script type="module" src="/static/js/main.js?v=0.5.3"></script>
+<script type="module" src="/static/js/main.js?v=0.5.7"></script>
 </body>
 </html>

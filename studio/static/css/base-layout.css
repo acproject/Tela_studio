@@ -11,7 +11,9 @@
   --blue: #2563EB;
   --blue-h: #1D4ED8;
   --blue-s: #EFF6FF;
+  --blue-bg: var(--blue-s);
   --blue-l: #BFDBFE;
+  --mono: "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
   --green: #059669;
   --green-s: #ECFDF5;
   --green-l: #A7F3D0;
@@ -54,10 +56,36 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
 }
 .top-l { display: flex; align-items: center; gap: 7px; min-width: 0; max-width: 100%; overflow: hidden; flex-wrap: nowrap; justify-self: start; }
 .top-r { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; flex-wrap: nowrap; justify-self: end; }
+.top-r > .btn, .top-r > .mode-pill { flex-shrink: 0; }
 .btn-guide {
   background: var(--blue-s); border-color: var(--blue-l); color: var(--blue);
 }
 .btn-guide:hover:not(:disabled) { background: #DBEAFE; border-color: var(--blue); }
+.btn-canvas-exp {
+  display: inline-flex; align-items: center; gap: 5px;
+  background: linear-gradient(135deg, rgba(99, 102, 241, 0.10), rgba(139, 92, 246, 0.10));
+  border-color: rgba(99, 102, 241, 0.34); color: #4F46E5;
+  font-weight: 600; white-space: nowrap;
+}
+.btn-canvas-exp:hover:not(:disabled) {
+  background: linear-gradient(135deg, rgba(99, 102, 241, 0.18), rgba(139, 92, 246, 0.18));
+  border-color: #6366F1; color: #4338CA;
+}
+.btn-canvas-exp.active {
+  background: linear-gradient(135deg, #6366F1, #7C3AED);
+  border-color: #4F46E5; color: #FFFFFF;
+}
+.exp-pill {
+  display: inline-flex; align-items: center;
+  padding: 1px 5px; border-radius: 99px;
+  font-size: 9.5px; font-weight: 700; line-height: 1.3; letter-spacing: 0.02em;
+  background: rgba(245, 158, 11, 0.16); border: 1px solid rgba(245, 158, 11, 0.45);
+  color: #B45309;
+}
+.btn-canvas-exp.active .exp-pill,
+.btn-workshop-top.active .exp-pill {
+  background: rgba(255, 255, 255, 0.24); border-color: rgba(255, 255, 255, 0.55); color: #FFFFFF;
+}
 
 /* Floating Right-Docked Collapsible Hardware Monitor */
 .hw-dock {
@@ -154,14 +182,26 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   max-width: 260px; min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis;
 }
 .gpu-chip > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@media (max-width: 1520px) {
+@media (max-width: 1740px) {
+  #btnPromptGuideTop span { display: none; }
   .topbar { padding: 5px 12px; column-gap: 8px; }
   .top-l { gap: 6px; }
   .top-r { gap: 4px; }
-  .gpu-chip { max-width: 170px; padding: 4px 8px; font-size: 11.5px; }
-  .task-tab { padding: 5px 10px; font-size: 12.5px; white-space: nowrap; }
-  .mode-btn { padding: 4px 7px; font-size: 12px; white-space: nowrap; }
   .top-r .btn { padding: 5px 8px; font-size: 12px; white-space: nowrap; }
+  .mode-btn { padding: 4px 7px; font-size: 12px; white-space: nowrap; }
+  .btn-canvas-exp { padding: 5px 7px; gap: 4px; }
+  .exp-pill { font-size: 9px; padding: 1px 4px; }
+}
+@media (max-width: 1520px) {
+  .gpu-chip { max-width: 160px; padding: 4px 8px; font-size: 11.5px; }
+  .task-tab { padding: 5px 10px; font-size: 12.5px; white-space: nowrap; }
+  .exp-pill { font-size: 8.5px; padding: 0 4px; }
+}
+@media (max-width: 1440px) {
+  .top-r { gap: 4px; }
+  .top-r .btn { padding: 4px 6px; font-size: 11.5px; }
+  .mode-btn { padding: 4px 6px; font-size: 11.5px; }
+  .btn-canvas-exp { padding: 4px 6px; gap: 3px; }
 }
 @media (max-width: 1380px) {
   .topbar { padding: 5px 8px; column-gap: 4px; }
@@ -172,12 +212,13 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   .task-tab { padding: 4px 7px; font-size: 12px; }
   .mode-btn { padding: 3px 5px; font-size: 11px; }
   .top-r .btn { padding: 4px 5px; font-size: 11px; gap: 3px; }
+  .exp-pill { font-size: 8.5px; padding: 0 3px; }
   .language-switch { gap: 2px; }
   .language-switch button { font-size: 11px; padding: 2px 1px; }
   .official-pill { padding: 2px 6px; font-size: 10.5px; gap: 4px; }
   .official-pill-avatar { width: 14px; height: 14px; }
 }
-@media (max-width: 1220px) {
+@media (max-width: 1320px) {
   .topbar {
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-areas:
@@ -289,6 +330,7 @@ html[data-theme="dark"] {
   --blue: #3B82F6;
   --blue-h: #2563EB;
   --blue-s: rgba(59, 130, 246, 0.17);
+  --blue-bg: rgba(59, 130, 246, 0.20);
   --blue-l: rgba(96, 165, 250, 0.36);
   --green: #10B981;
   --green-s: rgba(16, 185, 129, 0.15);
@@ -314,6 +356,22 @@ html[data-theme="dark"] #btnThemeToggle:hover:not(:disabled) { background: #2635
 html.theme-switching *, html.theme-switching *::before, html.theme-switching *::after { transition: none !important; }
 html[data-theme="dark"] .btn-guide { background: rgba(59, 130, 246, 0.16); border-color: rgba(96, 165, 250, 0.38); color: #93C5FD; }
 html[data-theme="dark"] .btn-guide:hover:not(:disabled) { background: rgba(59, 130, 246, 0.28); border-color: #60A5FA; }
+html[data-theme="dark"] .btn-canvas-exp {
+  background: rgba(99, 102, 241, 0.16); border-color: rgba(129, 140, 248, 0.38); color: #A5B4FC;
+}
+html[data-theme="dark"] .btn-canvas-exp:hover:not(:disabled) {
+  background: rgba(99, 102, 241, 0.28); border-color: #818CF8; color: #C7D2FE;
+}
+html[data-theme="dark"] .btn-canvas-exp.active {
+  background: linear-gradient(135deg, #6366F1, #7C3AED); border-color: #818CF8; color: #FFFFFF;
+}
+html[data-theme="dark"] .exp-pill {
+  background: rgba(245, 158, 11, 0.20); border-color: rgba(251, 191, 36, 0.42); color: #FCD34D;
+}
+html[data-theme="dark"] .btn-canvas-exp.active .exp-pill,
+html[data-theme="dark"] .btn-workshop-top.active .exp-pill {
+  background: rgba(255, 255, 255, 0.24); border-color: rgba(255, 255, 255, 0.55); color: #FFFFFF;
+}
 html[data-theme="dark"] .hw-dock-toggle { background: rgba(17, 24, 38, 0.94); border-color: var(--line); color: var(--ink-2); box-shadow: -4px 4px 16px rgba(0, 0, 0, 0.42); }
 html[data-theme="dark"] .hw-dock-toggle:hover { background: #1D293E; color: #93C5FD; border-color: rgba(96, 165, 250, 0.45); }
 html[data-theme="dark"] .hw-dock-panel { background: rgba(17, 24, 38, 0.96); border-color: var(--line); box-shadow: -6px 10px 28px rgba(0, 0, 0, 0.52); }

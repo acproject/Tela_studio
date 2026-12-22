@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import mimetypes
 import os
 from pathlib import Path
@@ -27,8 +28,10 @@ from studio.compilers.media_grid import (
 )
 from studio.compilers.solver_guards import _lint_prompt_density
 from studio.core.config_store import load_config
-from studio.core.context import OUTPUT_DIR, app_attr
+from studio.core.context import OUTPUT_DIR, app_attr, no_window_flags
 from studio.core.hardware_doctor import find_tool
+
+logger = logging.getLogger("tela_studio")
 from studio.h3_prompt_skill import (
     H3_MAX_TOKENS,
     H3_TEMPERATURE,
@@ -47,6 +50,14 @@ from studio.schemas import (
     LlmTestReq,
     PolishPromptReq,
     SwapWatchReq,
+)
+from studio.services.local_ai_agent import (
+    discover_local_ai_agents,
+    local_agent_configured,
+    normalize_llm_provider,
+    resolve_local_ai_agent,
+    run_local_agent_chat,
+    unload_local_llm_models,
 )
 
 
@@ -99,6 +110,11 @@ def format_extra_ref_roles_prompt(
         f"<Picture {idx + 2}> provides {describe_extra_ref_role(roles[idx] if idx < len(roles) else '')}."
         for idx in range(count)
     ]
+
+
+def _extract_bg_pic_indices(extra_roles: list[str] | tuple[str, ...] | None) -> list[int]:
+    """Returns 1-based `<Picture K>` indices (starting at 2) whose role is `bg`."""
+    return [idx + 2 for idx, r in enumerate(extra_roles or []) if str(r or "").strip().lower() == "bg"]
 
 
 def _parse_comfy_workflow_json(raw_json: str, models_dir: str = "", gpu_cc: int = 0) -> dict[str, Any]:
@@ -169,6 +185,12 @@ def _parse_comfy_workflow_json(raw_json: str, models_dir: str = "", gpu_cc: int 
         "prefer_role": "fl2va",
         "lora": "none",
         "lora_strength": 1.0,
+        "lora2": "",
+        "lora2_strength": 0.8,
+        "extra_loras": [],
+        "latent_upscaler": "off",
+        "upscaler": "off",
+        "referenced_models": [],
         "sampler": "euler",
         "steps": 15,
         "cfg": 1.0,
@@ -292,7 +314,9 @@ def _parse_comfy_workflow_json(raw_json: str, models_dir: str = "", gpu_cc: int 
                 extracted["shift"] = f"{float(sval):g}/3"
                 highlights.append({"key": "Shift 偏移", "value": extracted["shift"]})
 
-    # 4. UNETLoader & LoRA & CLIPLoader
+    # 4. UNETLoader & Multi-LoRA & CLIPLoader & Upscaler hints
+    found_loras: list[tuple[str, str | None, float]] = []
+    referenced_models: list[str] = []
     for nid, n in nodes.items():
         ct = n.get("class_type")
         inp = n.get("inputs") or {}
@@ -320,14 +344,10 @@ def _parse_comfy_workflow_json(raw_json: str, models_dir: str = "", gpu_cc: int 
                 lstr_val = 1.0
             if lname and lstr_val > 0.0:
                 matched_l = installed_loras.get(raw_l.lower()) or installed_loras.get(lname.lower())
-                if matched_l:
-                    extracted["lora"] = matched_l
-                else:
-                    # Never silently attach an auto distillation LoRA onto a 10+ step native Sigmas workflow!
-                    extracted["lora"] = "none" if (extracted.get("knots") and extracted.get("steps", 0) >= 10) else "auto"
-                    mapped_notes.append(f"工作流引用 LoRA `{lname}` 本机未安装，已设为 {extracted['lora']}")
-                extracted["lora_strength"] = lstr_val
-                highlights.append({"key": "加速 LoRA", "value": f"{lname} (强度 {extracted['lora_strength']})"})
+                found_loras.append((lname, matched_l, lstr_val))
+                if lname not in referenced_models:
+                    referenced_models.append(lname)
+                highlights.append({"key": "加速 LoRA", "value": f"{lname} ({lstr_val})"})
             elif lname and lstr_val <= 0.0:
                 ignored_notes.append(f"已忽略强度为 0 的旁路 LoRA `{lname}`")
         elif ct == "CLIPLoader":
@@ -341,6 +361,43 @@ def _parse_comfy_workflow_json(raw_json: str, models_dir: str = "", gpu_cc: int 
                 else:
                     extracted["text_encoder"] = ""
                     mapped_notes.append(f"工作流使用了 `{cname}`，本机暂未安装该变体，将使用默认 Qwen3-VL 编码器")
+        # Detect Tela-native upscalers in workflow nodes
+        blob = " ".join([str(ct or "")] + [str(v) for v in inp.values() if isinstance(v, str)]).lower()
+        if "3d_conv" in blob and extracted["latent_upscaler"] == "off":
+            extracted["latent_upscaler"] = "3d_conv_v1"
+            referenced_models.append("latent_upscaler_3d_conv")
+            highlights.append({"key": "潜空间二采", "value": "3D-Conv v1"})
+        elif ("lms_v0.1" in blob or "upscaler_lms" in blob) and extracted["latent_upscaler"] == "off":
+            extracted["latent_upscaler"] = "lms_v01"
+            referenced_models.append("latent_upscaler_lms_v01")
+            highlights.append({"key": "潜空间二采", "value": "LMS v0.1"})
+        if "relayvsr" in blob and extracted["upscaler"] == "off":
+            extracted["upscaler"] = "relayvsr-x4" if "x4" in blob else "relayvsr"
+            referenced_models.append("relayvsr_x4_dit" if extracted["upscaler"] == "relayvsr-x4" else "relayvsr_x2_dit")
+            highlights.append({"key": "高清超分", "value": extracted["upscaler"]})
+        elif "seedvr2" in blob and extracted["upscaler"] == "off":
+            extracted["upscaler"] = "seedvr2-7b" if "7b" in blob else "seedvr2-3b"
+            referenced_models.append("seedvr2_7b_sharp_dit" if extracted["upscaler"] == "seedvr2-7b" else "seedvr2_3b_dit")
+            highlights.append({"key": "高清超分", "value": extracted["upscaler"]})
+
+    if found_loras:
+        first_name, first_match, first_str = found_loras[0]
+        if first_match:
+            extracted["lora"] = first_match
+        else:
+            extracted["lora"] = "none" if (extracted.get("knots") and extracted.get("steps", 0) >= 10) else "auto"
+            mapped_notes.append(f"工作流引用 LoRA `{first_name}` 本机未安装，已设为 {extracted['lora']}")
+        extracted["lora_strength"] = first_str
+        if len(found_loras) >= 2:
+            sec_name, sec_match, sec_str = found_loras[1]
+            extracted["lora2"] = sec_match or sec_name
+            extracted["lora2_strength"] = sec_str
+        if len(found_loras) >= 3:
+            extracted["extra_loras"] = [
+                {"file": m or nm, "strength": st, "mode": "auto"}
+                for nm, m, st in found_loras[2:]
+            ]
+    extracted["referenced_models"] = referenced_models
 
     # 5. Resolution, Duration, Seed & optional Prompt
     for nid, n in nodes.items():
@@ -413,9 +470,68 @@ def _llm_is_local(base_url: str) -> bool:
 
 
 def _llm_configured(cfg: dict[str, Any]) -> bool:
+    if normalize_llm_provider(cfg.get("llm_provider")) == "local_agent":
+        return app_attr("local_agent_configured", local_agent_configured)(cfg)
     base = (cfg.get("llm_api_base") or "").strip()
     key = (cfg.get("llm_api_key") or "").strip()
     return bool(base) and (bool(key) or _llm_is_local(base))
+
+
+def _invoke_llm_chat(
+    cfg: dict[str, Any],
+    *,
+    messages: list[dict[str, Any]],
+    model_name: str,
+    temperature: float,
+    max_tokens: int | None,
+    timeout: int,
+    use_vision_error: bool = False,
+    timeout_detail: str = "AI 请求超时，请重试。",
+    conn_error_prefix: str = "调用大模型接口失败：",
+) -> tuple[str, str]:
+    """Routes chat completion to either a connected local AI agent or the OpenAI-compatible API."""
+    if normalize_llm_provider(cfg.get("llm_provider")) == "local_agent":
+        local_fn = app_attr("run_local_agent_chat", run_local_agent_chat)
+        return local_fn(
+            cfg,
+            messages=messages,
+            temperature=temperature,
+            max_tokens=max_tokens if max_tokens is not None else 2000,
+            timeout=timeout,
+        )
+    url = _llm_chat_url(cfg["llm_api_base"])
+    headers = _llm_headers(cfg.get("llm_api_key", ""))
+    payload: dict[str, Any] = {
+        "model": model_name,
+        "messages": messages,
+        "temperature": temperature,
+    }
+    if max_tokens is not None:
+        payload["max_tokens"] = max_tokens
+    post_fn = app_attr("_post_chat_completion", _post_chat_completion)
+    req_mod = app_attr("requests", requests)
+    timeout_exc = getattr(getattr(req_mod, "exceptions", None), "Timeout", requests.exceptions.Timeout)
+    try:
+        try:
+            resp = post_fn(url, headers=headers, payload=payload, timeout=timeout)
+        except timeout_exc as exc:
+            raise HTTPException(status_code=504, detail=timeout_detail) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"{conn_error_prefix}{exc}") from exc
+        if not resp.ok:
+            if use_vision_error:
+                raise _vision_error(resp, model_name)
+            raise HTTPException(
+                status_code=502,
+                detail=f"大模型接口返回错误 ({resp.status_code}): {resp.text[:160]}",
+            )
+        return _extract_llm_content(resp.json()), model_name
+    finally:
+        if cfg.get("llm_auto_unload") and _llm_is_local(cfg.get("llm_api_base", "")):
+            try:
+                app_attr("unload_local_llm_models", unload_local_llm_models)(cfg, model_hint=model_name)
+            except Exception:
+                pass
 
 
 def _llm_chat_url(base_url: str) -> str:
@@ -612,14 +728,14 @@ def _video_frames_to_data_uri(video_path: Path) -> str:
     if portrait:
         cell_w, cell_h = (288, 512) if cols == 3 else (216, 384)
     else:
-        cell_w, cell_h = (448, 252) if cols == 3 else (336, 189)
+        cell_w, cell_h = (448, 252) if cols == 3 else (352, 198)
     bar, head = 24, 42
     fs = 14 if cell_w >= 288 else 11
     inputs: list[str] = []
     for ts in stamps:
         inputs += ["-ss", f"{ts:.2f}", "-i", str(video_path)]
     fit = (
-        f"scale={cell_w}:{cell_h}:force_original_aspect_ratio=decrease,"
+        f"scale={cell_w}:{cell_h}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
         f"pad={cell_w}:{cell_h}:(ow-iw)/2:(oh-ih)/2,setsar=1"
     )
     font = _frame_label_font()
@@ -651,20 +767,54 @@ def _video_frames_to_data_uri(video_path: Path) -> str:
             )
         return graph
 
-    tmp_jpg = out_dir / "cache" / f"_vlm_{os_mod.getpid()}_{int(time.time() * 1000)}.jpg"
+    pid = os_mod.getpid()
+    ts_ms = int(time.time() * 1000)
+    cache_dir = out_dir / "cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    tmp_jpg = cache_dir / f"_vlm_{pid}_{ts_ms}.jpg"
+    no_win = app_attr("no_window_flags", no_window_flags)(sub_mod, os_mod)
+    last_err = ""
     try:
-        proc = None
         for attempt in (("labels", "plain") if font else ("plain",)):
             graph = _build_graph(attempt == "labels")
-            proc = sub_mod.run(
-                [ffmpeg, "-y", "-v", "error", *inputs, "-filter_complex", graph, "-q:v", "2", "-frames:v", "1", str(tmp_jpg)],
-                capture_output=True,
-                timeout=45,
-                creationflags=sub_mod.CREATE_NO_WINDOW if os_mod.name == "nt" else 0,
-            )
-            if proc.returncode == 0 and tmp_jpg.is_file() and tmp_jpg.stat().st_size > 0:
-                return "data:image/jpeg;base64," + base64.b64encode(tmp_jpg.read_bytes()).decode("ascii")
-        raise HTTPException(status_code=500, detail="从原视频抽取画面失败，请确认视频文件完整。")
+            fc_file = cache_dir / f"_vlm_fc_{pid}_{ts_ms}_{attempt}.txt"
+            use_script = False
+            try:
+                fc_file.write_text(graph, encoding="utf-8")
+                use_script = True
+            except OSError:
+                use_script = False
+            try:
+                arg_variants = (
+                    (["-filter_complex_script", str(fc_file)], ["-/filter_complex", str(fc_file)])
+                    if use_script
+                    else (["-filter_complex", graph],)
+                )
+                for v_idx, filter_args in enumerate(arg_variants):
+                    proc = sub_mod.run(
+                        [ffmpeg, "-y", "-v", "error", *inputs, *filter_args, "-q:v", "2", "-frames:v", "1", str(tmp_jpg)],
+                        capture_output=True,
+                        timeout=45,
+                        creationflags=no_win,
+                    )
+                    if proc.returncode == 0 and tmp_jpg.is_file() and tmp_jpg.stat().st_size > 0:
+                        return "data:image/jpeg;base64," + base64.b64encode(tmp_jpg.read_bytes()).decode("ascii")
+                    raw_err = getattr(proc, "stderr", b"") or b""
+                    err_txt = (
+                        raw_err.decode("utf-8", errors="replace")
+                        if isinstance(raw_err, (bytes, bytearray))
+                        else str(raw_err)
+                    )
+                    err_tail = " ".join(err_txt.strip().splitlines()[-3:]).strip()
+                    last_err = f"rc={getattr(proc, 'returncode', -1)}" + (f": {err_tail[:240]}" if err_tail else "")
+                    if v_idx == 0 and "filter_complex_script" in err_txt and "unrecognized option" in err_txt.lower():
+                        continue
+                    logger.warning("ffmpeg contact sheet attempt=%s failed (%s)", attempt, last_err)
+                    break
+            finally:
+                fc_file.unlink(missing_ok=True)
+        detail_msg = "从原视频抽取画面失败，请确认视频文件完整" + (f"（{last_err}）" if last_err else "") + "。"
+        raise HTTPException(status_code=500, detail=detail_msg)
     finally:
         tmp_jpg.unlink(missing_ok=True)
 
@@ -772,6 +922,8 @@ def _compose_six_section(
     swap_scene_note: str = "",
 ) -> str:
     """Programmatically assembles an official 6-section Ref2VA swap prompt from structured analysis."""
+    bg_pics = [p for p in _extract_bg_pic_indices(extra_ref_roles) if 2 <= p <= pic_count] if (extra_ref_roles is not None and pic_count > 1) else []
+    bg_pic_set = set(bg_pics)
     desc_by_pic: dict[int, str] = {}
     for item in (an.get("cast") or []):
         if not isinstance(item, dict):
@@ -779,6 +931,8 @@ def _compose_six_section(
         try:
             idx = int(item.get("pic"))
         except Exception:
+            continue
+        if idx in bg_pic_set:
             continue
         d = _scrub_performer(str(item.get("desc") or "").strip())
         if d:
@@ -789,6 +943,7 @@ def _compose_six_section(
 
     style = _inline_phrase(_scrub_performer(str(an.get("style") or ""))) or "the same visual style as <Video 1>"
     scene = _inline_phrase(str(an.get("scene") or ""))
+    scene_bg = _inline_phrase(_scrub_performer(str(an.get("scene_bg") or "")))
     soundscape = _scrub_performer(_inline_phrase(str(an.get("soundscape") or "")))
     music_raw = re.sub(r"\s+", " ", str(an.get("music") or "").strip())
     music = "N/A" if (not music_raw or re.match(r"^n\s*/?\s*a\b", music_raw, re.I)) else _inline_phrase(music_raw)
@@ -799,7 +954,10 @@ def _compose_six_section(
         else (" Keep authentic anime styling and proportions." if char_type == "anime" else "")
     )
     turn_note = " Render only ONE unified character from the multi-view sheet." if is_turnaround else ""
-    env_phrase = "scene, background, lighting, props, framing, lens and camera movement" if keep_bg else "framing, lens, camera movement and motion timing"
+    if bg_pics:
+        env_phrase = "framing, lens, camera movement and motion timing"
+    else:
+        env_phrase = "scene, background, lighting, props, framing, lens and camera movement" if keep_bg else "framing, lens, camera movement and motion timing"
 
     out: list[str] = ["subject_definitions:"]
     for i in range(1, n_cast + 1):
@@ -813,12 +971,18 @@ def _compose_six_section(
         roles_list = list(extra_ref_roles or [])
         for idx in range(pic_count - 1):
             pic_idx = idx + 2
-            role_txt = describe_extra_ref_role(roles_list[idx] if idx < len(roles_list) else "")
-            extra_desc = desc_by_pic.get(pic_idx)
-            out.append(
-                f"<Picture {pic_idx}> provides {role_txt}."
-                + (f" {extra_desc}" if extra_desc else "")
-            )
+            if pic_idx in bg_pic_set:
+                bg_desc_clause = scene_bg or "the environment, architecture, props, lighting and color palette shown in the background reference"
+                out.append(
+                    f"<Picture {pic_idx}> is an environment and background reference, not a character: {bg_desc_clause}."
+                )
+            else:
+                role_txt = describe_extra_ref_role(roles_list[idx] if idx < len(roles_list) else "")
+                extra_desc = desc_by_pic.get(pic_idx)
+                out.append(
+                    f"<Picture {pic_idx}> provides {role_txt}."
+                    + (f" {extra_desc}" if extra_desc else "")
+                )
     out.append(
         "<Video 1> is the source reference video supplying motion and camera trajectory, in which performers are replaced by "
         + ", ".join(subs)
@@ -827,12 +991,16 @@ def _compose_six_section(
     if keep_audio:
         out.append("<Audio 1> is the original audio track of <Video 1> reused continuously.")
 
+    bg_replace_clauses = " ".join(f"Replace the background in <Video 1> with <Picture {k}>." for k in bg_pics)
+    bg_setting_summary = f" The target setting, lighting and atmosphere come from {scene_bg}." if (bg_pics and scene_bg) else ""
     out += [
         "",
         "summary:",
         f"[video editing + reference generation{' + audio reuse' if keep_audio else ''}] "
         f"The target video is an edited version of <Video 1>. Replace the source performer(s) with {', '.join(subs)} "
-        f"from frame 1 through the final frame; the {env_phrase} follow <Video 1>.",
+        f"from frame 1 through the final frame; "
+        + (f"{bg_replace_clauses}{bg_setting_summary} " if bg_pics else "")
+        + f"the {env_phrase} follow <Video 1>.",
         "",
         "retention_analysis:",
     ]
@@ -840,18 +1008,30 @@ def _compose_six_section(
         out.append(
             f"<Subject {i}> (every shot): fully_preserved - the face, hair, skin, body proportions, outfit and accessories from <Picture {i}>."
         )
+    for k in bg_pics:
+        out.append(
+            f"<Picture {k}> (environment, architecture, lighting and color palette): fully_preserved - the set, architecture, props, lighting and palette match <Picture {k}>."
+        )
     out.append(
-        f"<Video 1> ({env_phrase}): {'fully_preserved' if keep_bg else 'weak_reference'} - layout, timing and motion trajectory follow <Video 1>."
+        f"<Video 1> ({env_phrase}): {'fully_preserved' if (keep_bg and not bg_pics) else 'weak_reference'} - layout, timing and motion trajectory follow <Video 1>."
     )
     if keep_audio:
         out.append("<Audio 1>: fully_copy - the original synchronized audio of <Video 1> is preserved intact.")
 
     out += ["", "detailed_description:"]
-    stage_txt = (
-        f"the setting follows {scene}"
-        if (keep_bg and scene)
-        else ("the setting matches <Video 1>" if keep_bg else "the motion staging follows <Video 1>")
-    )
+    if bg_pics:
+        bg_tags = ", ".join(f"<Picture {k}>" for k in bg_pics)
+        stage_txt = (
+            f"Replace the background in <Video 1> with {bg_tags}, where the setting features {scene_bg}"
+            if scene_bg
+            else f"Replace the background in <Video 1> with {bg_tags}"
+        )
+    else:
+        stage_txt = (
+            f"the setting follows {scene}"
+            if (keep_bg and scene)
+            else ("the setting matches <Video 1>" if keep_bg else "the motion staging follows <Video 1>")
+        )
     scene_note_clean = " ".join((swap_scene_note or "").split()).strip()
     out.append(
         f"The target video features {style}. {', '.join(subs)} appear from the opening frame onwards, "
@@ -964,41 +1144,24 @@ def _execute_h3_skill_chat(
             detail=f"MiniMax-H3 官方写词规范缺失或不可读取：{exc}",
         ) from exc
 
-    url = _llm_chat_url(cfg["llm_api_base"])
-    headers = _llm_headers(cfg.get("llm_api_key", ""))
     base_messages = [
         {"role": "system", "content": sys_prompt},
         {"role": "user", "content": user_content},
     ]
-    post_fn = app_attr("_post_chat_completion", _post_chat_completion)
-    req_mod = app_attr("requests", requests)
-    timeout_exc = getattr(getattr(req_mod, "exceptions", None), "Timeout", requests.exceptions.Timeout)
+    invoke_fn = app_attr("_invoke_llm_chat", _invoke_llm_chat)
 
     def _call(messages: list[dict[str, Any]]) -> str:
-        try:
-            resp = post_fn(
-                url,
-                headers=headers,
-                payload={
-                    "model": model_name,
-                    "messages": messages,
-                    "temperature": H3_TEMPERATURE,
-                    "max_tokens": H3_MAX_TOKENS,
-                },
-                timeout=timeout,
-            )
-        except timeout_exc as exc:
-            raise HTTPException(status_code=504, detail=f"AI 写词超时（{timeout}秒），请重试。") from exc
-        except Exception as exc:
-            raise HTTPException(status_code=502, detail=f"调用大模型接口失败：{exc}") from exc
-        if not resp.ok:
-            if use_vision_error:
-                raise _vision_error(resp, model_name)
-            raise HTTPException(
-                status_code=502,
-                detail=f"大模型接口返回错误 ({resp.status_code}): {resp.text[:160]}",
-            )
-        return _extract_llm_content(resp.json())
+        text, _ = invoke_fn(
+            cfg,
+            messages=messages,
+            model_name=model_name,
+            temperature=H3_TEMPERATURE,
+            max_tokens=H3_MAX_TOKENS,
+            timeout=timeout,
+            use_vision_error=use_vision_error,
+            timeout_detail=f"AI 写词超时（{timeout}秒），请重试。",
+        )
+        return text
 
     raw_out = _call(base_messages)
     validation = validate_h3_prompt_output(
@@ -1147,16 +1310,15 @@ def run_swap_watch_prompt(req: SwapWatchReq) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="请先上传目标人物参考图。")
     if not req.guide_video.strip():
         raise HTTPException(status_code=400, detail="请先上传原动作视频，看片写词需要视频画面。")
-    model_name = (cfg.get("llm_model") or "").strip()
-    if not model_name:
+    is_local_agent = normalize_llm_provider(cfg.get("llm_provider")) == "local_agent"
+    model_name = (cfg.get("llm_local_agent_model") if is_local_agent else cfg.get("llm_model") or "") or ""
+    model_name = model_name.strip()
+    if not is_local_agent and not model_name:
         raise HTTPException(status_code=400, detail="请先在『设置』填写支持看图的模型名称。")
 
     ensure_fn = app_attr("_ensure_upload_path", _ensure_upload_path)
     img_uri_fn = app_attr("_image_to_data_uri", _image_to_data_uri)
     vid_uri_fn = app_attr("_video_frames_to_data_uri", _video_frames_to_data_uri)
-    post_fn = app_attr("_post_chat_completion", _post_chat_completion)
-    req_mod = app_attr("requests", requests)
-    timeout_exc = getattr(getattr(req_mod, "exceptions", None), "Timeout", requests.exceptions.Timeout)
 
     role_path = ensure_fn(req.role_image)
     vid_path = ensure_fn(req.guide_video)
@@ -1170,6 +1332,8 @@ def run_swap_watch_prompt(req: SwapWatchReq) -> dict[str, Any]:
             extra_roles.append(str(raw_roles[idx]).strip() if idx < len(raw_roles) else "")
     pic_count = 1 + len(extra_paths)
 
+    bg_pics = _extract_bg_pic_indices(extra_roles)
+    bg_pic_set = set(bg_pics)
     content: list[dict[str, Any]] = [
         {"type": "text", "text": "<Picture 1> (New replacement character reference):"},
         {"type": "image_url", "image_url": {"url": img_uri_fn(role_path, max_side=640)}},
@@ -1177,7 +1341,14 @@ def run_swap_watch_prompt(req: SwapWatchReq) -> dict[str, Any]:
     for i, (ep, role_tag) in enumerate(zip(extra_paths, extra_roles), 2):
         role_desc_txt = describe_extra_ref_role(role_tag)
         tag_badge = f" [{role_tag}]" if role_tag else ""
-        content.append({"type": "text", "text": f"<Picture {i}>{tag_badge} ({role_desc_txt}):"})
+        if i in bg_pic_set:
+            label_txt = (
+                f"<Picture {i}>{tag_badge} (ENVIRONMENT / BACKGROUND REFERENCE ONLY — NOT A CHARACTER; "
+                "describe only environment, architecture, props, lighting and color palette, ignoring any people):"
+            )
+        else:
+            label_txt = f"<Picture {i}>{tag_badge} ({role_desc_txt}):"
+        content.append({"type": "text", "text": label_txt})
         content.append({"type": "image_url", "image_url": {"url": img_uri_fn(ep, max_side=640)}})
     content.append({"type": "text", "text": "<Video 1> sampled frame grid (chronological L->R top->bottom):"})
     content.append({"type": "image_url", "image_url": {"url": vid_uri_fn(vid_path)}})
@@ -1191,20 +1362,36 @@ def run_swap_watch_prompt(req: SwapWatchReq) -> dict[str, Any]:
     extra_role_hint = ""
     if extra_paths:
         role_lines = [
-            f"<Picture {i}> role: {describe_extra_ref_role(r)}"
+            (
+                f"<Picture {i}> role: ENVIRONMENT / BACKGROUND REFERENCE ONLY — NOT A CHARACTER"
+                if i in bg_pic_set
+                else f"<Picture {i}> role: {describe_extra_ref_role(r)}"
+            )
             for i, r in enumerate(extra_roles, 2)
         ]
         extra_role_hint = " Auxiliary reference asset roles: " + "; ".join(role_lines) + "."
     scene_hint = f' Follow the user scene/action/camera guidance: "{scene_note[:800]}".' if scene_note else ""
+    bg_tags = ", ".join(f"<Picture {k}>" for k in bg_pics)
+    bg_anti_subj2 = (
+        f" CRITICAL: {bg_tags} is ENVIRONMENT / BACKGROUND REFERENCE ONLY — NOT A CHARACTER; lock cast strictly to pic=1 (<Subject 1>) with ZERO <Subject 2>."
+        if bg_pics
+        else ""
+    )
 
     style_mode = (req.prompt_style or "h3_6section").strip().lower()
     if style_mode == "h3_6section":
+        scene_bg_schema = (
+            f'- "scene_bg": "25-40 word English description of ONLY environment, architecture, props, lighting and color palette shown in {bg_tags} (ignore any people)"\n'
+            if bg_pics
+            else ""
+        )
         sys_prompt = (
             "You analyze character-swap assets for MiniMax-H3 Ref2VA and return STRICT JSON only (no markdown fences).\n"
             f"Images supplied: <Picture 1..{pic_count}> = replacement character & auxiliary reference assets; last image = <Video 1> sampled frame grid.\n"
             + (f"{extra_role_hint.strip()}\n" if extra_role_hint else "")
+            + (f"{bg_anti_subj2.strip()}\n" if bg_anti_subj2 else "")
             + (f"{scene_hint.strip()}\n" if scene_hint else "")
-            + "CRITICAL: Describe character appearance ONLY from <Picture N>, and NEVER describe the original source performer's appearance or clothing inside scene/shots.\n"
+            + "CRITICAL: Describe character appearance ONLY from <Picture 1> (never invent extra characters from background references), and NEVER describe the original source performer's appearance or clothing inside scene/shots.\n"
             "Use positive wording only (avoid 'never/not/no/without').\n"
             'Return JSON with keys:\n'
             '- "char_type": "realistic" | "cartoon_3d" | "anime"\n'
@@ -1212,17 +1399,22 @@ def run_swap_watch_prompt(req: SwapWatchReq) -> dict[str, Any]:
             '- "target_desc": short phrase identifying who to replace in multi-person shots, or "" for solo shots\n'
             '- "style": concise visual look phrase (e.g. "live-action photorealistic footage")\n'
             '- "scene": setting and lighting description of <Video 1>\n'
-            '- "cast": [{"pic": 1, "desc": "25-40 word English description of visible face, hair, outfit and accessories in <Picture 1>"}]\n'
+            + scene_bg_schema
+            + '- "cast": [{"pic": 1, "desc": "25-40 word English description of visible face, hair, outfit and accessories in <Picture 1>"}] (ONLY pic=1; ZERO <Subject 2>)\n'
             '- "shots": [{"framing": "...", "camera": "...", "action": "motion and timing in <Video 1> without naming original performer traits", "sound": "..."}]\n'
             '- "soundscape": concise ambient sound description\n'
             '- "music": "N/A"'
         )
     else:
-        multi_rule = (
-            f"You have <Picture 1..{pic_count}>.{extra_role_hint}"
-            if pic_count > 1
-            else "CRITICAL: Only ONE reference image <Picture 1> exists; describe only <Subject 1> / <Picture 1> and use ZERO <Picture 2> tags."
-        )
+        if bg_pics:
+            multi_rule = (
+                f"You have <Picture 1..{pic_count}>.{extra_role_hint}{bg_anti_subj2} "
+                "Explicitly instruct replacing the background of <Video 1> with the background reference image while using ZERO <Subject 2> tags."
+            )
+        elif pic_count > 1:
+            multi_rule = f"You have <Picture 1..{pic_count}>.{extra_role_hint}"
+        else:
+            multi_rule = "CRITICAL: Only ONE reference image <Picture 1> exists; describe only <Subject 1> / <Picture 1> and use ZERO <Picture 2> tags."
         sys_prompt = (
             "Write a concise single-paragraph English prompt for MiniMax-H3 character swap. Use positive wording only.\n"
             + multi_rule
@@ -1233,26 +1425,17 @@ def run_swap_watch_prompt(req: SwapWatchReq) -> dict[str, Any]:
             + "describing <Picture 1>'s visible outfit/hair and <Video 1>'s motion/setting without describing the source actor's clothes."
         )
 
-    try:
-        resp = post_fn(
-            _llm_chat_url(cfg["llm_api_base"]),
-            headers=_llm_headers(cfg.get("llm_api_key", "")),
-            payload={
-                "model": model_name,
-                "messages": [{"role": "system", "content": sys_prompt}, {"role": "user", "content": content}],
-                "temperature": 0.25,
-                "max_tokens": 3000,
-            },
-            timeout=90,
-        )
-    except timeout_exc as exc:
-        raise HTTPException(status_code=504, detail="看片写词超时（90秒），请重试。") from exc
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"调用大模型接口失败：{exc}") from exc
-    if not resp.ok:
-        raise _vision_error(resp, model_name)
-
-    raw_out = _clean_model_output(_extract_llm_content(resp.json()))
+    raw_text, used_model = app_attr("_invoke_llm_chat", _invoke_llm_chat)(
+        cfg,
+        messages=[{"role": "system", "content": sys_prompt}, {"role": "user", "content": content}],
+        model_name=model_name,
+        temperature=0.25,
+        max_tokens=3000,
+        timeout=90,
+        use_vision_error=True,
+        timeout_detail="看片写词超时（90秒），请重试。",
+    )
+    raw_out = _clean_model_output(raw_text)
     if not raw_out:
         raise HTTPException(status_code=502, detail="视觉模型返回了空内容，请重试。")
 
@@ -1293,12 +1476,43 @@ def run_swap_watch_prompt(req: SwapWatchReq) -> dict[str, Any]:
         "prompt": final_prompt,
         "meta": meta_out,
         "lint_warnings": lint_warnings,
-        "model": model_name,
+        "model": used_model,
     }
+
+
+def run_llm_local_agents(force: bool = False) -> dict[str, Any]:
+    return app_attr("discover_local_ai_agents", discover_local_ai_agents)(force=force)
+
+
+def run_llm_unload_local() -> dict[str, Any]:
+    cfg = app_attr("load_config", load_config)()
+    return app_attr("unload_local_llm_models", unload_local_llm_models)(cfg, model_hint=str(cfg.get("llm_model") or ""))
 
 
 def run_llm_test(req: LlmTestReq) -> dict[str, Any]:
     cfg = app_attr("load_config", load_config)()
+    provider = normalize_llm_provider(req.llm_provider or cfg.get("llm_provider"))
+    if provider == "local_agent":
+        test_cfg = {
+            **cfg,
+            "llm_provider": "local_agent",
+            "llm_local_agent": (req.llm_local_agent or cfg.get("llm_local_agent") or "auto").strip(),
+            "llm_local_agent_model": (
+                req.llm_local_agent_model
+                if req.llm_local_agent_model != ""
+                else (cfg.get("llm_local_agent_model") or "")
+            ).strip(),
+        }
+        t0 = time.monotonic()
+        reply, used_model = app_attr("run_local_agent_chat", run_local_agent_chat)(
+            test_cfg,
+            messages=[{"role": "user", "content": "Reply with OK only."}],
+            temperature=0,
+            max_tokens=64,
+            timeout=45,
+        )
+        latency_ms = int((time.monotonic() - t0) * 1000)
+        return {"ok": True, "provider": "local_agent", "model": used_model, "reply": reply[:60], "latency_ms": latency_ms}
     base = (req.llm_api_base or cfg.get("llm_api_base") or "").strip()
     key = (req.llm_api_key if req.llm_api_key != "" else (cfg.get("llm_api_key") or "")).strip()
     model = (req.llm_model or cfg.get("llm_model") or "").strip()
@@ -1342,6 +1556,9 @@ def run_llm_test(req: LlmTestReq) -> dict[str, Any]:
 
 def run_llm_models(req: LlmModelsReq) -> dict[str, Any]:
     cfg = app_attr("load_config", load_config)()
+    if normalize_llm_provider(req.llm_provider or cfg.get("llm_provider")) == "local_agent":
+        agent = resolve_local_ai_agent({**cfg, "llm_local_agent": req.llm_local_agent or cfg.get("llm_local_agent") or "auto"})
+        return {"ok": True, "models": list(agent.get("models") or []) if agent else []}
     base = (req.llm_api_base or cfg.get("llm_api_base") or "").strip()
     key = (req.llm_api_key if req.llm_api_key != "" else (cfg.get("llm_api_key") or "")).strip()
     if not base:
@@ -1369,10 +1586,11 @@ def run_analyze_media(req: AnalyzeMediaReq) -> dict[str, Any]:
     cfg = app_attr("load_config", load_config)()
     if not app_attr("_llm_configured", _llm_configured)(cfg):
         raise HTTPException(status_code=400, detail="尚未配置大模型接口，请到右上角『设置』填写支持看图的模型。")
-    model_name = (cfg.get("llm_model") or "").strip()
+    is_local_agent = normalize_llm_provider(cfg.get("llm_provider")) == "local_agent"
+    model_name = ((cfg.get("llm_local_agent_model") if is_local_agent else cfg.get("llm_model")) or "").strip()
     has_role = bool(req.role_image.strip())
     has_video = bool(req.guide_video.strip())
-    if not model_name:
+    if not is_local_agent and not model_name:
         raise HTTPException(status_code=400, detail="请先在『设置』填写模型名称。")
     if not has_role and not has_video:
         raise HTTPException(status_code=400, detail="请先上传角色参考图或原动作视频。")
@@ -1380,9 +1598,6 @@ def run_analyze_media(req: AnalyzeMediaReq) -> dict[str, Any]:
     ensure_fn = app_attr("_ensure_upload_path", _ensure_upload_path)
     img_uri_fn = app_attr("_image_to_data_uri", _image_to_data_uri)
     vid_uri_fn = app_attr("_video_frames_to_data_uri", _video_frames_to_data_uri)
-    post_fn = app_attr("_post_chat_completion", _post_chat_completion)
-    req_mod = app_attr("requests", requests)
-    timeout_exc = getattr(getattr(req_mod, "exceptions", None), "Timeout", requests.exceptions.Timeout)
 
     strict = "Return STRICT JSON only — no markdown fences, no commentary. "
     if has_role:
@@ -1420,29 +1635,19 @@ def run_analyze_media(req: AnalyzeMediaReq) -> dict[str, Any]:
             {"type": "image_url", "image_url": {"url": image_uri}},
         ]
 
-    try:
-        resp = post_fn(
-            _llm_chat_url(cfg["llm_api_base"]),
-            headers=_llm_headers(cfg.get("llm_api_key", "")),
-            payload={
-                "model": model_name,
-                "messages": [
-                    {"role": "system", "content": sys_prompt},
-                    {"role": "user", "content": user_content},
-                ],
-                "temperature": 0.2,
-                "max_tokens": 1200,
-            },
-            timeout=60,
-        )
-    except timeout_exc as exc:
-        raise HTTPException(status_code=504, detail="看图识别超时（60秒），请重试。") from exc
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"调用大模型接口失败：{exc}") from exc
-    if not resp.ok:
-        raise _vision_error(resp, model_name)
-
-    raw_text = _extract_llm_content(resp.json())
+    raw_text, used_model = app_attr("_invoke_llm_chat", _invoke_llm_chat)(
+        cfg,
+        messages=[
+            {"role": "system", "content": sys_prompt},
+            {"role": "user", "content": user_content},
+        ],
+        model_name=model_name,
+        temperature=0.2,
+        max_tokens=1200,
+        timeout=60,
+        use_vision_error=True,
+        timeout_detail="看图识别超时（60秒），请重试。",
+    )
     try:
         parsed = _parse_llm_json(raw_text)
     except Exception as exc:
@@ -1452,7 +1657,7 @@ def run_analyze_media(req: AnalyzeMediaReq) -> dict[str, Any]:
         char_type = str(parsed.get("char_type") or "").strip().lower()
         return {
             "ok": True,
-            "model": model_name,
+            "model": used_model,
             "role_desc": str(parsed.get("role_desc") or "").strip(),
             "char_type": char_type if char_type in ("realistic", "cartoon_3d", "anime") else "realistic",
             "is_turnaround": str(parsed.get("is_turnaround")).strip().lower() in ("true", "1", "yes"),
@@ -1461,7 +1666,7 @@ def run_analyze_media(req: AnalyzeMediaReq) -> dict[str, Any]:
     target_desc = str(parsed.get("target_desc") or "").strip()
     return {
         "ok": True,
-        "model": model_name,
+        "model": used_model,
         "target_desc": re.sub(r"^(the|a|an)\s+", "", target_desc, flags=re.I) if target_desc else "",
         "shot_note": str(parsed.get("shot_note") or "").strip(),
     }
@@ -1471,8 +1676,9 @@ def run_ai_write_prompt(req: AiWritePromptReq) -> dict[str, Any]:
     cfg = app_attr("load_config", load_config)()
     if not app_attr("_llm_configured", _llm_configured)(cfg):
         raise HTTPException(status_code=400, detail="尚未配置大模型接口，请到右上角『设置』填写支持看图的模型。")
-    model_name = (cfg.get("llm_model") or "").strip()
-    if not model_name:
+    is_local_agent = normalize_llm_provider(cfg.get("llm_provider")) == "local_agent"
+    model_name = ((cfg.get("llm_local_agent_model") if is_local_agent else cfg.get("llm_model")) or "").strip()
+    if not is_local_agent and not model_name:
         raise HTTPException(status_code=400, detail="请先在『设置』填写模型名称。")
     if req.mode not in ("image", "video_standard", "video_multiref", "video_fl2va"):
         raise HTTPException(status_code=400, detail=f"无效的写词模式：{req.mode}")
@@ -1572,32 +1778,20 @@ def run_ai_write_prompt(req: AiWritePromptReq) -> dict[str, Any]:
         getattr(req, "language", "") or ""
     )
 
-    post_fn = app_attr("_post_chat_completion", _post_chat_completion)
-    req_mod = app_attr("requests", requests)
-    timeout_exc = getattr(getattr(req_mod, "exceptions", None), "Timeout", requests.exceptions.Timeout)
-    try:
-        resp = post_fn(
-            _llm_chat_url(cfg["llm_api_base"]),
-            headers=_llm_headers(cfg.get("llm_api_key", "")),
-            payload={
-                "model": model_name,
-                "messages": [{"role": "system", "content": sys_prompt}, {"role": "user", "content": content}],
-                "temperature": 0.35,
-                "max_tokens": 3000,
-            },
-            timeout=90,
-        )
-    except timeout_exc as exc:
-        raise HTTPException(status_code=504, detail="AI 写词超时（90秒），请重试。") from exc
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"调用大模型接口失败：{exc}") from exc
-    if not resp.ok:
-        raise _vision_error(resp, model_name)
-
-    out = _clean_model_output(_extract_llm_content(resp.json()))
+    raw_out, used_model = app_attr("_invoke_llm_chat", _invoke_llm_chat)(
+        cfg,
+        messages=[{"role": "system", "content": sys_prompt}, {"role": "user", "content": content}],
+        model_name=model_name,
+        temperature=0.35,
+        max_tokens=3000,
+        timeout=90,
+        use_vision_error=True,
+        timeout_detail="AI 写词超时（90秒），请重试。",
+    )
+    out = _clean_model_output(raw_out)
     if not out:
         raise HTTPException(status_code=502, detail="模型返回了空内容，请重试。")
-    return {"ok": True, "prompt": out, "model": model_name, "window_beats": req_beats}
+    return {"ok": True, "prompt": out, "model": used_model, "window_beats": req_beats}
 
 
 def run_polish_prompt(req: PolishPromptReq) -> dict[str, Any]:
@@ -1609,8 +1803,10 @@ def run_polish_prompt(req: PolishPromptReq) -> dict[str, Any]:
     if not app_attr("_llm_configured", _llm_configured)(cfg):
         raise HTTPException(status_code=400, detail="尚未在右上角『设置』配置大模型接口；无 AI 接口时可直接手写或使用模板。")
 
-    model_name = (cfg.get("llm_model") or "deepseek-chat").strip() or "deepseek-chat"
-    base_url = _llm_chat_url(cfg["llm_api_base"])
+    is_local_agent = normalize_llm_provider(cfg.get("llm_provider")) == "local_agent"
+    model_name = ((cfg.get("llm_local_agent_model") if is_local_agent else cfg.get("llm_model")) or ("deepseek-chat" if not is_local_agent else "")).strip()
+    if not is_local_agent and not model_name:
+        model_name = "deepseek-chat"
     sec_val = max(1.0, float(req.seconds or 5.0))
     eff_sec = app_attr("seconds_to_h3_frames", seconds_to_h3_frames)(sec_val) / 24.0
     req_beats = app_attr("_detect_requested_window_beats", _detect_requested_window_beats)(text, sec_val, req.window_beats)
@@ -1619,12 +1815,23 @@ def run_polish_prompt(req: PolishPromptReq) -> dict[str, Any]:
     eff_extra_count = max(0, int(req.extra_ref_count or 0))
     if eff_extra_count == 0 and any(str(r or "").strip() for r in roles_list):
         eff_extra_count = max(idx + 1 for idx, r in enumerate(roles_list) if str(r or "").strip())
+    bg_pics_polish = _extract_bg_pic_indices(roles_list[:eff_extra_count] if eff_extra_count > 0 else roles_list)
     if eff_extra_count > 0:
         role_clauses = [
-            f"<Picture {idx + 2}> ({describe_extra_ref_role(roles_list[idx] if idx < len(roles_list) else '')})"
+            (
+                f"<Picture {idx + 2}> (ENVIRONMENT / BACKGROUND REFERENCE ONLY — NOT A CHARACTER; use only to replace background setting, lighting and palette, NEVER as a character or <Subject 2>)"
+                if (idx + 2) in bg_pics_polish
+                else f"<Picture {idx + 2}> ({describe_extra_ref_role(roles_list[idx] if idx < len(roles_list) else '')})"
+            )
             for idx in range(eff_extra_count)
         ]
         swap_extra_hint = "Reference additional assets with exact roles: " + "; ".join(role_clauses) + ". "
+        if bg_pics_polish:
+            bg_tags_pol = ", ".join(f"<Picture {k}>" for k in bg_pics_polish)
+            swap_extra_hint += (
+                f"Lock character identity strictly to <Subject 1> from <Picture 1> with ZERO <Subject 2>; "
+                f"replace the background in <Video 1> with {bg_tags_pol} and describe ONLY its environment, architecture, props, lighting and palette. "
+            )
     else:
         swap_extra_hint = ""
     swap_scene_hint = (
@@ -1772,29 +1979,23 @@ def run_polish_prompt(req: PolishPromptReq) -> dict[str, Any]:
             getattr(req, "language", "") or ""
         )
 
-    payload: dict[str, Any] = {
-        "model": model_name,
-        "messages": [{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_prompt_input}],
-        "temperature": 0.35,
+    raw_out, used_model = app_attr("_invoke_llm_chat", _invoke_llm_chat)(
+        cfg,
+        messages=[{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_prompt_input}],
+        model_name=model_name,
+        temperature=0.35,
+        max_tokens=1500 if req.mode == "image" else None,
+        timeout=60,
+        use_vision_error=False,
+        timeout_detail="AI 扩写超时（60秒），请重试。",
+        conn_error_prefix="调用大模型 API 失败: ",
+    )
+    return {
+        "prompt": _clean_model_output(raw_out),
+        "engine": "local_agent" if is_local_agent else "llm",
+        "model": used_model,
+        "window_beats": req_beats,
     }
-    if req.mode == "image":
-        payload["max_tokens"] = 1500
-
-    post_fn = app_attr("_post_chat_completion", _post_chat_completion)
-    try:
-        resp = post_fn(
-            base_url,
-            headers=_llm_headers(cfg.get("llm_api_key", "")),
-            payload=payload,
-            timeout=60,
-        )
-        if not resp.ok:
-            raise HTTPException(status_code=502, detail=f"大模型接口返回错误 ({resp.status_code}): {resp.text[:160]}")
-        return {"prompt": _clean_model_output(_extract_llm_content(resp.json())), "engine": "llm", "window_beats": req_beats}
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"调用大模型 API 失败: {exc}") from exc
 
 
 __all__ = [
@@ -1808,11 +2009,13 @@ __all__ = [
     "_compose_six_section",
     "_ensure_upload_path",
     "_execute_h3_skill_chat",
+    "_extract_bg_pic_indices",
     "_extract_llm_content",
     "_frame_label_font",
     "_image_caption_language_rule",
     "_image_to_data_uri",
     "_inline_phrase",
+    "_invoke_llm_chat",
     "_is_within",
     "_llm_chat_url",
     "_llm_configured",
@@ -1836,8 +2039,10 @@ __all__ = [
     "format_extra_ref_roles_prompt",
     "run_ai_write_prompt",
     "run_analyze_media",
+    "run_llm_local_agents",
     "run_llm_models",
     "run_llm_test",
+    "run_llm_unload_local",
     "run_polish_prompt",
     "run_swap_watch_prompt",
 ]

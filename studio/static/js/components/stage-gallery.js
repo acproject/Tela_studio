@@ -5,6 +5,7 @@
 
 import {
   state,
+  store,
   GAL_PAGE_SIZE,
   SchemaMigrator,
 } from '../core/store-schema.js';
@@ -35,6 +36,7 @@ import {
 import {
   _classifyRatioJs,
   _normalizeRefmodItems,
+  _parseRefItemModifiers,
   applySuggestedMediaAspect,
   renderRefmodLists,
 } from './media-prompt.js';
@@ -99,6 +101,10 @@ function _sgApplyLatentUpscaleParams(kind, px, p) {
   if (s2El) s2El.value = (p.latent_upscaler_s2 && Number(p.latent_upscaler_s2) > 0) ? p.latent_upscaler_s2 : '';
   syncLatentUpscale(kind, 's2', p.latent_upscaler_s2 || 0);
   syncLatentUpscale(kind, 'denoise', p.latent_upscaler_denoise ?? 0.45);
+  const luSteps = [1, 2].includes(Number(p.latent_upscaler_steps)) ? Number(p.latent_upscaler_steps) : 0;
+  const stEl = document.getElementById(px + 'LuSteps');
+  if (stEl) stEl.value = String(luSteps);
+  syncLatentUpscale(kind, 'steps', luSteps);
 }
 
 function _sgApplyV0521Fields(px, p) {
@@ -201,6 +207,7 @@ export async function syncGalleryForCompletedTask(snap) {
       activeStageItem = found;
       renderActiveStage();
       renderGallery();
+      if (mode === 'beginner') invokeAction('bwOpenResultLightbox', found);
     }
   }
 }
@@ -222,12 +229,68 @@ export function syncGalleryActiveCard() {
 
 export function selectGalleryItem(item) {
   activeStageItem = item;
+  if (isStagePreviewCollapsed()) toggleStagePreviewCollapse(false);
   if (item.kind && item.kind !== task) {
     setTask(item.kind);
     return;
   }
   renderActiveStage();
   if (!syncGalleryActiveCard()) renderGallery();
+  if (mode === 'beginner') invokeAction('bwOpenResultLightbox', item);
+}
+
+const _STAGE_PREVIEW_COLLAPSED_KEY = 'tela.ui.stagePreviewCollapsed';
+const _GALLERY_COLLAPSED_KEY = 'tela.ui.galleryCollapsed';
+
+export function isStagePreviewCollapsed() {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage?.getItem?.(_STAGE_PREVIEW_COLLAPSED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function isGalleryCollapsed() {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage?.getItem?.(_GALLERY_COLLAPSED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function applyStageGalleryCollapseState() {
+  const stageCol = isStagePreviewCollapsed();
+  const galCol = isGalleryCollapsed();
+  document.getElementById('stagePreviewWrap')?.classList?.toggle('hidden', stageCol);
+  document.getElementById('stageCollapsedBar')?.classList?.toggle('hidden', !stageCol);
+  document.getElementById('galBodyWrap')?.classList?.toggle('hidden', galCol);
+  document.getElementById('galCollapsedBar')?.classList?.toggle('hidden', !galCol);
+  const txtEl = document.getElementById('galCollapseBtnTxt');
+  if (txtEl) {
+    const rawTxt = galCol ? '展开历史' : '收起历史';
+    txtEl.textContent = _sgGetI18n()?.t?.(rawTxt) || rawTxt;
+  }
+  const btnEl = document.getElementById('galCollapseBtn');
+  if (btnEl) btnEl.setAttribute?.('aria-expanded', String(!galCol));
+}
+
+export function toggleStagePreviewCollapse(forceCollapse) {
+  const next = typeof forceCollapse === 'boolean' ? forceCollapse : !isStagePreviewCollapsed();
+  try {
+    localStorage?.setItem?.(_STAGE_PREVIEW_COLLAPSED_KEY, next ? '1' : '0');
+  } catch {}
+  if (next) pauseAllStageVideos();
+  applyStageGalleryCollapseState();
+  return next;
+}
+
+export function toggleGalleryCollapse(forceCollapse) {
+  const next = typeof forceCollapse === 'boolean' ? forceCollapse : !isGalleryCollapsed();
+  try {
+    localStorage?.setItem?.(_GALLERY_COLLAPSED_KEY, next ? '1' : '0');
+  } catch {}
+  applyStageGalleryCollapseState();
+  return next;
 }
 
 const _UP_ALL_VIDS = ['vidUpSideOrig', 'vidUpSideOut', 'vidUpCurtOrig', 'vidUpCurtOut', 'vidUpXrayOrig', 'vidUpXrayOut'];
@@ -295,6 +358,112 @@ function _swapPaneIds(m) {
   return ['vidSwapOut', 'vidSwapOrig'];
 }
 
+const _STAGE_PROMPT_COLLAPSE_CHARS = 110;
+const _STAGE_PROMPT_COLLAPSE_LINES = 2;
+const _STAGE_PROMPT_EXPANDED_STORAGE_KEY = 'tela.ui.stagePromptExpanded';
+const _PROMPT_ARROW_SVG = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18l6-6-6-6"/></svg>';
+
+function _starSvg(filled, size = 11, isBadge = true) {
+  const cls = isBadge ? '' : ' class="star-ico"';
+  const fill = filled ? 'currentColor' : 'none';
+  const stroke = filled ? 'none' : 'currentColor';
+  const sw = filled ? '0' : '1.9';
+  return `<svg${cls} width="${size}" height="${size}" viewBox="0 0 24 24" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" stroke-linejoin="round" aria-hidden="true"><path d="M12 2.5l2.92 5.92 6.53.95-4.72 4.6 1.11 6.5L12 17.4l-5.84 3.07 1.11-6.5-4.72-4.6 6.53-.95z"/></svg>`;
+}
+
+function _getActiveUiLang() {
+  return String(
+    globalThis.i18n?.getLanguage?.()
+    || globalThis.I18n?.getLanguage?.()
+    || globalThis.I18n?.language
+    || (typeof document !== 'undefined' ? document.documentElement?.lang : '')
+    || 'zh-CN'
+  ).trim();
+}
+
+export function _formatElapsedCompact(sec, fallbackTxt = '') {
+  const sNum = Number(sec);
+  if (!Number.isFinite(sNum) || sNum <= 0) return String(fallbackTxt || '').trim();
+  const lang = _getActiveUiLang().toLowerCase();
+  const isEn = lang.startsWith('en');
+  const isTw = lang.startsWith('zh-tw') || lang.startsWith('zh-hant');
+  const hUnit = isEn ? 'h' : (isTw ? '\u5c0f\u6642' : '小时');
+  const mUnit = isEn ? 'm' : '分';
+  const sUnit = isEn ? 's' : '秒';
+  const total = Math.round(sNum);
+  if (total >= 3600) {
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    return isEn
+      ? (m > 0 ? `${h}${hUnit} ${m}${mUnit}` : `${h}${hUnit}`)
+      : (m > 0 ? `${h}${hUnit}${m}${mUnit}` : `${h}${hUnit}`);
+  }
+  if (total >= 60) {
+    const m = Math.floor(total / 60);
+    const s = total % 60;
+    return isEn
+      ? (s > 0 ? `${m}${mUnit} ${s}${sUnit}` : `${m}${mUnit}`)
+      : (s > 0 ? `${m}${mUnit}${s}${sUnit}` : `${m}${mUnit}`);
+  }
+  if (sNum < 10) {
+    const dec = Number(sNum.toFixed(1));
+    return `${dec}${sUnit}`;
+  }
+  return `${total}${sUnit}`;
+}
+
+function _formatStageParamValHtml(val) {
+  return esc(val)
+    .replace(/([_/\\])/g, '$1<wbr>')
+    .replace(/\.(safetensors|gguf|mp4|mov|png|jpg|jpeg|webp)\b/gi, '<wbr>.$1');
+}
+
+function _loadStagePromptExpanded() {
+  try {
+    const raw = localStorage?.getItem?.(_STAGE_PROMPT_EXPANDED_STORAGE_KEY);
+    const obj = raw ? JSON.parse(raw) : {};
+    return obj && typeof obj === 'object' && !Array.isArray(obj) ? obj : {};
+  } catch {
+    return {};
+  }
+}
+
+function _saveStagePromptExpanded(map) {
+  try {
+    localStorage?.setItem?.(_STAGE_PROMPT_EXPANDED_STORAGE_KEY, JSON.stringify(map || {}));
+  } catch {}
+}
+
+function _isStagePromptExpanded(kind) {
+  if (!stagePromptExpandedByTask || typeof stagePromptExpandedByTask !== 'object' || !Object.keys(stagePromptExpandedByTask).length) {
+    const loaded = _loadStagePromptExpanded();
+    if (Object.keys(loaded).length) stagePromptExpandedByTask = loaded;
+  }
+  return !!stagePromptExpandedByTask?.[kind];
+}
+
+export function toggleStagePromptExpand(kind) {
+  const cur = { ..._loadStagePromptExpanded(), ...(stagePromptExpandedByTask || {}) };
+  const next = !cur[kind];
+  cur[kind] = next;
+  stagePromptExpandedByTask = cur;
+  _saveStagePromptExpanded(cur);
+  const fold = document.getElementById(`stParamsFold-${kind}`);
+  const toggleBtn = fold?.querySelector?.('.stage-prompt-toggle');
+  const textEl = fold?.querySelector?.('.stage-prompt-text');
+  if (toggleBtn) {
+    toggleBtn.classList?.toggle('expanded', next);
+    toggleBtn.setAttribute?.('aria-expanded', String(next));
+  }
+  if (textEl) {
+    textEl.classList?.toggle('expanded', next);
+    textEl.classList?.toggle('collapsed', !next);
+  }
+  if (!toggleBtn || !textEl) {
+    if (activeStageItem && activeStageItem.kind === kind) renderStageParamsFold(kind, activeStageItem);
+  }
+}
+
 export function copyStagePrompt(kind) {
   const it = activeStageItem;
   const p = it?.meta?.params || {};
@@ -316,6 +485,38 @@ export function copyStagePrompt(kind) {
   }
 }
 
+function _isStageUnset(val) {
+  const low = String(val || '').trim().toLowerCase();
+  return !low || low === 'off' || low === 'none' || low === 'auto';
+}
+
+function _formatStageLoraText(meta, p) {
+  const entries = [];
+  const pushLora = (rawName, rawStrength) => {
+    const name = String(rawName || '').trim();
+    if (_isStageUnset(name)) return;
+    let suffix = '';
+    if (rawStrength !== undefined && rawStrength !== null && String(rawStrength).trim() !== '') {
+      const n = Number(rawStrength);
+      if (Number.isFinite(n)) {
+        const txt = Number.isInteger(n) ? n.toFixed(1) : String(n);
+        suffix = ` · (${txt}x)`;
+      }
+    }
+    entries.push(`${name}${suffix}`);
+  };
+  const mLora = String(meta?.lora || '').trim();
+  const primaryLora = !_isStageUnset(mLora) ? mLora : String(p?.lora || '').trim();
+  pushLora(primaryLora, p?.lora_strength ?? meta?.lora_strength);
+  pushLora(p?.lora2, p?.lora2_strength);
+  if (Array.isArray(p?.extra_loras)) {
+    p.extra_loras.forEach(item => {
+      if (item && typeof item === 'object') pushLora(item.file, item.strength);
+    });
+  }
+  return entries.join(' + ');
+}
+
 export function renderStageParamsFold(kind, item) {
   const fold = document.getElementById(`stParamsFold-${kind}`);
   const briefEl = document.getElementById(`stParamsBrief-${kind}`);
@@ -330,32 +531,70 @@ export function renderStageParamsFold(kind, item) {
   const m = item.meta || {};
   const p = m.params || {};
   const promptTxt = String(p.custom_prompt || p.prompt || m.prompt || '').trim();
-  const ckpt = String(p.checkpoint || m.checkpoint || '').trim();
-  const loraName = p.lora && p.lora !== 'none' && p.lora !== 'auto' ? String(p.lora) : '';
-  const loraTxt = loraName ? `${loraName}${p.lora_strength != null ? ` (${p.lora_strength})` : ''}` : '';
-  const sizeTxt = String(m.size || (p.aspect && p.mp ? `${p.aspect} · ${p.mp}` : p.size || '')).trim();
+  const lineCount = promptTxt ? promptTxt.split(/\r?\n/).length : 0;
+  const needsCollapse = promptTxt.length > _STAGE_PROMPT_COLLAPSE_CHARS || lineCount > _STAGE_PROMPT_COLLAPSE_LINES;
+  const isExpanded = _isStagePromptExpanded(kind);
+
+  const createdTxt = String(m.created_at || item.time_str || '').replace('T', ' ').slice(0, 16).trim();
+  const elapsedTxt = _formatElapsedCompact(item.elapsed_sec ?? m.elapsed_sec, item.elapsed_text || '');
+  const recordTxt = [createdTxt, elapsedTxt].filter(Boolean).join(' · ');
+
+  const modeLabel = kind === 'swap' ? '换人引擎' : '模式';
+  const modeVal = kind === 'swap'
+    ? String(p.swap_engine || '').trim()
+    : (kind === 'video'
+      ? String(p.video_submode || '').trim()
+      : (kind === 'image' ? String(p.image_submode || '').trim() : ''));
+
+  const seedRaw = m.seed ?? p.seed;
+  const seedTxt = seedRaw != null && String(seedRaw) !== '' ? String(seedRaw) : '';
+
+  const sizeTxt = String(m.size || (p.aspect && p.mp ? `${p.aspect} · ${p.mp}` : (p.aspect && p.megapixels ? `${p.aspect} · ${p.megapixels}` : p.size || ''))).trim();
   const secVal = m.seconds ?? m.duration ?? p.seconds ?? '';
   const durTxt = [secVal ? `${secVal}s` : '', m.frames ? `${m.frames}f` : ''].filter(Boolean).join(' / ');
+  const canvasTxt = [sizeTxt, durTxt].filter(Boolean).join(' · ');
+
   const sampTxt = [
     p.sampler && p.sampler !== 'auto' ? p.sampler : '',
     p.steps ? `${p.steps} steps` : '',
     p.cfg != null ? `CFG ${p.cfg}` : '',
+    p.step_cache && p.step_cache !== 'off' ? `cache:${p.step_cache}` : '',
+    p.spectral && p.spectral !== 'off' ? `spectral:${p.spectral}` : '',
   ].filter(Boolean).join(' · ');
-  const seedRaw = m.seed ?? p.seed;
-  const seedTxt = seedRaw != null && String(seedRaw) !== '' ? String(seedRaw) : '';
-  const elapsedTxt = String(item.elapsed_text || (m.elapsed_sec ? `${Math.round(Number(m.elapsed_sec))}s` : '')).trim();
 
-  const items = [
-    ckpt ? ['Checkpoint', ckpt] : null,
-    loraTxt ? ['LoRA', loraTxt] : null,
-    sizeTxt ? ['分辨率', sizeTxt] : null,
-    durTxt ? ['时长 / 帧数', durTxt] : null,
-    sampTxt ? ['采样参数', sampTxt] : null,
-    seedTxt ? ['Seed', seedTxt] : null,
-    elapsedTxt ? ['耗时', elapsedTxt] : null,
+  const luRaw = String(m.latent_upscaler || p.latent_upscaler || '').trim();
+  const luVal = luRaw && !['off', 'none'].includes(luRaw.toLowerCase())
+    ? [luRaw, p.latent_upscaler_mode && p.latent_upscaler_mode !== 'split' ? p.latent_upscaler_mode : '', p.latent_upscaler_steps ? `${p.latent_upscaler_steps}步` : ''].filter(Boolean).join(' · ')
+    : '';
+
+  const upRaw = String(m.upscaler_family || m.upscaler || p.upscaler || '').trim();
+  const upScale = m.scale ?? p.upscaler_scale ?? p.scale;
+  const upVal = upRaw && !['off', 'none'].includes(upRaw.toLowerCase())
+    ? [upRaw, upScale ? `${upScale}×` : ''].filter(Boolean).join(' · ')
+    : '';
+
+  const shortItems = [
+    recordTxt ? ['生成记录 / 耗时', recordTxt] : null,
+    modeVal ? [modeLabel, modeVal] : null,
+    seedTxt ? ['种子', seedTxt] : null,
+    canvasTxt ? ['画布', canvasTxt] : null,
+    sampTxt ? ['采样', sampTxt] : null,
+    luVal ? ['潜空间二采', luVal] : null,
+    upVal ? ['像素超分', upVal] : null,
   ].filter(Boolean);
 
-  if (!promptTxt && !items.length) {
+  const ckptRaw = String(m.checkpoint || (p.checkpoint && p.checkpoint !== 'auto' ? p.checkpoint : '') || '').trim();
+  const loraTxt = _formatStageLoraText(m, p);
+  const teRaw = String(p.text_encoder || m.text_encoder || '').trim();
+  const teVal = teRaw && teRaw.toLowerCase() !== 'auto' ? teRaw : '';
+
+  const longItems = [
+    ckptRaw ? ['主模型 DiT', ckptRaw] : null,
+    loraTxt ? ['LoRA', loraTxt] : null,
+    teVal ? ['文本编码器', teVal] : null,
+  ].filter(Boolean);
+
+  if (!promptTxt && !shortItems.length && !longItems.length) {
     fold.classList?.add('hidden');
     if (briefEl) briefEl.textContent = '';
     bodyEl.innerHTML = '';
@@ -365,13 +604,18 @@ export function renderStageParamsFold(kind, item) {
   if (briefEl) {
     briefEl.textContent = [sizeTxt, seedTxt ? `seed=${seedTxt}` : '', elapsedTxt].filter(Boolean).join(' · ');
   }
-  const promptBlock = promptTxt
-    ? `<div class="stage-param-prompt"><div class="lbl" style="margin-bottom:4px;"><span>Prompt</span><button type="button" class="btn btn-sm" style="padding:1px 7px;" onclick="copyStagePrompt('${esc(kind)}')">复制</button></div><div data-i18n-skip style="white-space:pre-wrap;word-break:break-word;">${esc(promptTxt)}</div></div>`
+  let promptBlock = '';
+  if (promptTxt) {
+    const headHtml = needsCollapse
+      ? `<div class="stage-prompt-head"><button type="button" class="stage-prompt-toggle${isExpanded ? ' expanded' : ''}" aria-expanded="${isExpanded ? 'true' : 'false'}" onclick="toggleStagePromptExpand('${esc(kind)}')"><span class="stage-prompt-arrow">${_PROMPT_ARROW_SVG}</span><span>Prompt</span><span class="stage-prompt-len" data-i18n-skip>(${promptTxt.length})</span></button><button type="button" class="btn btn-sm stage-prompt-btn" onclick="copyStagePrompt('${esc(kind)}')">复制</button></div>`
+      : `<div class="stage-prompt-head"><span style="font-size:11.5px;font-weight:700;color:var(--ink-2);">Prompt</span><button type="button" class="btn btn-sm stage-prompt-btn" onclick="copyStagePrompt('${esc(kind)}')">复制</button></div>`;
+    const txtCls = needsCollapse ? (isExpanded ? 'stage-prompt-text expanded' : 'stage-prompt-text collapsed') : 'stage-prompt-text';
+    promptBlock = `<div class="stage-param-prompt">${headHtml}<div class="${txtCls}" data-i18n-skip>${esc(promptTxt)}</div></div>`;
+  }
+  const renderGrid = (items, extraCls = '') => items.length
+    ? `<div class="stage-params-grid${extraCls ? ' ' + extraCls : ''}">${items.map(([k, v]) => `<div class="stage-param-item"><div class="sp-k">${esc(k)}</div><div class="sp-v" data-i18n-skip>${_formatStageParamValHtml(v)}</div></div>`).join('')}</div>`
     : '';
-  const gridBlock = items.length
-    ? `<div class="stage-params-grid">${items.map(([k, v]) => `<div class="stage-param-item"><div class="sp-k">${esc(k)}</div><div class="sp-v" data-i18n-skip>${esc(v)}</div></div>`).join('')}</div>`
-    : '';
-  bodyEl.innerHTML = promptBlock + gridBlock;
+  bodyEl.innerHTML = promptBlock + renderGrid(shortItems) + renderGrid(longItems, 'stage-params-models');
 }
 
 export function renderActiveStage() {
@@ -487,9 +731,20 @@ export function renderGallery() {
     upscale: '暂无超分作品，超分完成后会自动展示在这里'
   };
   const titleEl = document.getElementById('galTitle');
-  if (titleEl) titleEl.textContent = `${titles[task] || '最近作品'}（点击回看 / 复用参数）`;
-  document.getElementById('galStarFilterBtn')?.classList?.toggle('active', !!galStarredOnly);
-  const list = (galleryItems || []).filter(g => g.kind === task && (!galStarredOnly || !!g.starred));
+  if (titleEl) {
+    const baseT = titles[task] || '最近作品';
+    titleEl.textContent = mode === 'beginner'
+      ? `之前生成的${baseT.replace(/^最近/, '')}作品（点击任意一张放大观看）`
+      : `${baseT}（点击回看 / 复用参数）`;
+  }
+  const kindItems = (galleryItems || []).filter(g => g.kind === task);
+  const starCount = kindItems.filter(g => !!g.starred).length;
+  const starFilterBtn = document.getElementById('galStarFilterBtn');
+  if (starFilterBtn) {
+    starFilterBtn.classList?.toggle('active', !!galStarredOnly);
+    starFilterBtn.innerHTML = `${_starSvg(!!galStarredOnly || starCount > 0, 13, false)}<span>仅看收藏</span>${starCount > 0 ? `<span data-i18n-skip> (${starCount})</span>` : ''}`;
+  }
+  const list = kindItems.filter(g => !galStarredOnly || !!g.starred);
   if (!list.length) {
     const emptyTxt = galStarredOnly ? '暂无已收藏作品' : (empties[task] || '暂无历史作品，生成后会自动展示在这里');
     row.innerHTML = `<div class="sub" style="grid-column:1/-1;text-align:center;padding:14px;">${emptyTxt}</div>`;
@@ -512,13 +767,15 @@ export function renderGallery() {
     const isAct = activeStageItem && ((activeStageItem.rel || activeStageItem.name) === key);
     const orientCls = g.orientation === 'portrait' ? 'gal-portrait' : (g.orientation === 'square' ? 'gal-square' : 'gal-landscape');
     const thumbUrl = g.thumb_url || buildThumbUrl(g.url, g.mtime || '', 360);
+    const elTxt = _formatElapsedCompact(g.elapsed_sec ?? g.meta?.elapsed_sec, g.elapsed_text || '');
     return `
-    <div class="gal-card ${isAct ? 'active' : ''}" data-rel="${esc(key)}" onclick="selectGalleryByName(this.dataset.rel)">
+    <div class="gal-card ${isAct ? 'active' : ''}${g.starred ? ' starred' : ''}" data-rel="${esc(key)}" onclick="selectGalleryByName(this.dataset.rel)">
       <div class="gal-th ${orientCls}">
         <img loading="lazy" src="${esc(thumbUrl)}" data-fallback-src="${esc(g.url)}" onerror="onThumbImgError(this)" />
-        <button type="button" class="gal-star ${g.starred ? 'on' : ''}" title="${g.starred ? '取消收藏' : '收藏'}" data-kind="${esc(g.kind)}" data-rel="${esc(key)}" data-name="${esc(g.name)}" onclick="toggleGalleryStar(this.dataset.kind,this.dataset.rel,this.dataset.name,event)">${g.starred ? '★' : '☆'}</button>
-        ${g.elapsed_text ? `<span class="gal-elapsed" data-i18n-skip>${esc(g.elapsed_text)}</span>` : ''}
+        <button type="button" class="gal-star ${g.starred ? 'on' : ''}" title="${g.starred ? '取消收藏' : '收藏'}" data-kind="${esc(g.kind)}" data-rel="${esc(key)}" data-name="${esc(g.name)}" onclick="toggleGalleryStar(this.dataset.kind,this.dataset.rel,this.dataset.name,event)">${_starSvg(!!g.starred, 11, true)}</button>
+        ${elTxt ? `<span class="gal-elapsed" data-i18n-skip>${esc(elTxt)}</span>` : ''}
         <span class="gal-t">${tagMap[g.kind] || g.kind}</span>
+        <span class="bw-gal-zoom-hint">放大查看</span>
         <button class="gal-x" title="删除作品" data-kind="${esc(g.kind)}" data-name="${esc(g.name)}" data-rel="${esc(key)}" onclick="event.stopPropagation();deleteGallery(this.dataset.kind,this.dataset.name,this.dataset.rel)">×</button>
       </div>
       <div data-i18n-skip class="gal-n mono" title="${esc(key)}">${esc(key)}</div>
@@ -553,30 +810,26 @@ export async function extractLastFrameToVideo(kindArg = '', relArg = '') {
     });
     invokeAction('closeTaskDrawer');
     const prevVidLora = state.video.lora;
-    if (state.video.submode === 'fl2va') {
-      state.video.firstPath = res.path;
-      state.video.firstUrl = res.url;
-      state.video.firstName = res.name;
-      state.video.firstMeta = null;
-    } else {
-      state.video.singlePath = res.path;
-      state.video.singleUrl = res.url;
-      state.video.singleName = res.name;
-      state.video.singleMeta = null;
-      setVidSubmode('standard');
-      if (prevVidLora && prevVidLora !== 'auto' && prevVidLora !== 'none') {
-        const mapped = _findSameFamilyLoraForRole(prevVidLora, inferVideoTargetRoleJs());
-        if (mapped) syncVidField('lora', mapped, { silent: true });
-      }
-    }
-    setTask('video');
-    renderVidDrops();
     const frameMeta = (res.width && res.height)
       ? { probed: true, width: res.width, height: res.height, suggested_aspect: _classifyRatioJs(res.width, res.height) }
       : null;
+    state.video.firstPath = res.path;
+    state.video.firstUrl = res.url;
+    state.video.firstName = res.name;
+    state.video.firstMeta = frameMeta;
+    state.video.lastPath = ''; state.video.lastUrl = ''; state.video.lastName = ''; state.video.lastMeta = null;
+    state.video.singlePath = ''; state.video.singleUrl = ''; state.video.singleName = ''; state.video.singleMeta = null;
+    setVidSubmode('fl2va');
+    if (prevVidLora && prevVidLora !== 'auto' && prevVidLora !== 'none') {
+      const mapped = _findSameFamilyLoraForRole(prevVidLora, 'fl2va');
+      if (mapped) syncVidField('lora', mapped, { silent: true });
+    }
+    setTask('video');
+    renderVidDrops();
     applySuggestedMediaAspect('video', frameMeta, res.url);
+    if (store.mode === 'beginner') invokeAction('bwOnLastFrameMounted', { ...res, source: 'last_frame' });
     invokeAction('schedulePreview', true);
-    toast('已提取视频尾帧并设为下一段视频首帧');
+    toast('已提取视频尾帧并设为首帧（FL2VA 续拍模式）');
   } catch (err) {
     toast(err.message);
   }
@@ -590,6 +843,7 @@ export function handoffImage(dest) {
     state.swap.roleName = activeStageItem.name;
     renderSwapDrops();
     setTask('swap');
+    if (store.mode === 'beginner') invokeAction('bwOnSwapMediaHandoff');
     toast('已将此图直接设为「视频换人」角色图');
   } else {
     state.video.singlePath = activeStageItem.path;
@@ -602,6 +856,7 @@ export function handoffImage(dest) {
     renderVidDrops();
     setTask('video');
     applySuggestedMediaAspect('video', state.video.singleMeta, activeStageItem.url);
+    if (store.mode === 'beginner') invokeAction('bwOnVideoMediaHandoff', 'standard');
     toast('已将此图直接设为「视频生成」首帧图');
   }
 }
@@ -669,7 +924,20 @@ export function applyMetaParamsToWorkspace(kind, rawParams) {
     state.video.singleName = _shotBaseName(p.ref_image);
     state.video.singleUrl = p.ref_image ? ((p.ref_image === prevS && state.video.singleUrl) ? state.video.singleUrl : _restoreUploadUrl(p.ref_image)) : '';
     state.video.multiItems = Array.isArray(p.ref_items)
-      ? p.ref_items.filter(Boolean).map(rp => ({ path: rp, url: _restoreUploadUrl(rp), name: _shotBaseName(rp), media_type: _guessMediaType(rp) }))
+      ? p.ref_items.filter(Boolean).map(rp => {
+          const parsed = _parseRefItemModifiers(rp);
+          const cleanPath = parsed.path;
+          const url = _restoreUploadUrl(cleanPath);
+          return {
+            path: cleanPath,
+            url,
+            thumbUrl: buildThumbUrl(url, '', 360),
+            name: _shotBaseName(cleanPath),
+            media_type: _guessMediaType(cleanPath),
+            sizeMode: parsed.sizeMode,
+            promptOnly: parsed.promptOnly,
+          };
+        }).filter(it => it.path)
       : [];
     renderVidMultiList();
     const prevC = state.video.canvasPath;
@@ -784,6 +1052,13 @@ export function applyMetaParamsToWorkspace(kind, rawParams) {
     document.getElementById('pvWarm').value = p.spark_warmup ?? '';
     document.getElementById('pvMinRows').value = p.spark_min_rows ?? '';
     document.getElementById('pvStepCache').value = p.step_cache || 'off';
+    const spVidEl = document.getElementById('pvSpectral');
+    if (spVidEl) {
+      const spVal = String(p.spectral || 'off');
+      if (spVidEl.options?.length) _sgSetIfOpt('pvSpectral', spVal, 'off');
+      else spVidEl.value = spVal;
+      state.video.spectral = spVidEl.value || 'off';
+    }
     const wm = p.window_mode || 'auto';
     document.getElementById('pvWinMode').value = wm;
     document.getElementById('pvWinManualRow').classList.toggle('hidden', wm !== 'manual');
@@ -816,7 +1091,19 @@ export function applyMetaParamsToWorkspace(kind, rawParams) {
 
   if (kind === 'image') {
     const imgRefs = Array.isArray(p.ref_images) ? p.ref_images.filter(Boolean) : (p.ref_image ? [p.ref_image] : []);
-    state.image.refs = imgRefs.map(rp => ({ path: rp, url: _restoreUploadUrl(rp), name: _shotBaseName(rp) }));
+    state.image.refs = imgRefs.map(rp => {
+      const parsed = _parseRefItemModifiers(rp);
+      const cleanPath = parsed.path;
+      const url = _restoreUploadUrl(cleanPath);
+      return {
+        path: cleanPath,
+        url,
+        thumbUrl: buildThumbUrl(url, '', 360),
+        name: _shotBaseName(cleanPath),
+        sizeMode: parsed.sizeMode,
+        promptOnly: parsed.promptOnly,
+      };
+    }).filter(it => it.path);
     renderImgRefList();
     state.image.canvasPath = p.canvas_path || '';
     state.image.canvasName = _shotBaseName(p.canvas_path);
@@ -882,18 +1169,22 @@ export function applyMetaParamsToWorkspace(kind, rawParams) {
   const rawRoles = Array.isArray(p.extra_ref_roles) ? p.extra_ref_roles : [];
   const knownRoles = new Set(['outfit', 'prop', 'bg', 'symbol', 'face', 'other']);
   state.swap.extraRefs = rawExtra.map((rp, idx) => {
+    const parsed = _parseRefItemModifiers(rp);
+    const cleanPath = parsed.path;
     const r = String(rawRoles[idx] || 'outfit').trim() || 'outfit';
     const isKnown = knownRoles.has(r);
-    const url = _restoreUploadUrl(rp);
+    const url = _restoreUploadUrl(cleanPath);
     return {
-      path: rp,
+      path: cleanPath,
       url,
       thumbUrl: buildThumbUrl(url, '', 360),
-      name: _shotBaseName(rp),
+      name: _shotBaseName(cleanPath),
       role: isKnown ? r : 'custom',
       customRole: isKnown ? '' : r,
+      sizeMode: parsed.sizeMode,
+      promptOnly: parsed.promptOnly,
     };
-  });
+  }).filter(it => it.path);
   state.swap.maskPath = p.ref_mask || '';
   const psMaskBtn = document.getElementById('psMaskBtn');
   if (psMaskBtn) psMaskBtn.textContent = _shotBaseName(p.ref_mask) || '上传黑白遮罩 (可选)';
@@ -931,6 +1222,13 @@ export function applyMetaParamsToWorkspace(kind, rawParams) {
   _sgSetIfOpt('psAttnQuant', p.attn_quant || 'auto', 'auto');
   _sgSetIfOpt('psVaeDec', p.vae_dec_quant || 'int8', 'int8');
   _sgSetIfOpt('psRefCache', p.ref_cache || 'off', 'off');
+  const spSwEl = document.getElementById('psSpectral');
+  if (spSwEl) {
+    const spVal = String(p.spectral || 'off');
+    if (spSwEl.options?.length) _sgSetIfOpt('psSpectral', spVal, 'off');
+    else spSwEl.value = spVal;
+    state.swap.spectral = spSwEl.value || 'off';
+  }
   _sgSetIfOpt('psGuideMp', p.guide_mp || 'auto', 'auto');
   refreshCompatibilitySelects();
   if (p.lora != null) {
@@ -1360,7 +1658,8 @@ export async function openOutputFolder() {
 
 registerActions({
   loadGallery, refreshGallerySafe, syncGalleryForCompletedTask, selectGalleryItem, syncGalleryActiveCard,
-  toggleGalleryStarFilter, toggleGalleryStar, copyStagePrompt, renderStageParamsFold,
+  isStagePreviewCollapsed, isGalleryCollapsed, applyStageGalleryCollapseState, toggleStagePreviewCollapse, toggleGalleryCollapse,
+  toggleGalleryStarFilter, toggleGalleryStar, toggleStagePromptExpand, copyStagePrompt, renderStageParamsFold, _formatElapsedCompact,
   pauseAllStageVideos, releaseStageVideos, clearActiveStage, renderActiveStage, handoffActiveToUpscale,
   selectGalleryByName, setGalPage, renderGallery, deleteGallery, extractLastFrameToVideo,
   handoffImage, reuseActiveStageMeta, applyMetaParamsToWorkspace, toggleSwapPip,

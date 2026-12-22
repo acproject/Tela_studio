@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import shutil
 import subprocess
 from typing import Any
 
@@ -63,9 +64,31 @@ router = APIRouter()
 def api_pick_folder(request: Request) -> dict[str, str]:
     os_mod = app_attr("os", os)
     sub_mod = app_attr("subprocess", subprocess)
+    shutil_mod = app_attr("shutil", shutil)
+    title_raw = message("请选择文件夹", request_language(request.headers.get("accept-language", "")))
     if os_mod.name != "nt":
+        for tool_name, args_tail in (
+            ("zenity", ["--file-selection", "--directory", f"--title={title_raw}"]),
+            ("kdialog", ["--getexistingdirectory", str(Path.home()), "--title", title_raw]),
+            ("yad", ["--file", "--directory", f"--title={title_raw}"]),
+        ):
+            exe = shutil_mod.which(tool_name)
+            if not exe:
+                continue
+            try:
+                proc = sub_mod.run(
+                    [exe, *args_tail],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=120,
+                )
+                return {"path": (proc.stdout or "").strip() if proc.returncode == 0 else ""}
+            except Exception:
+                continue
         return {"path": ""}
-    title = message("请选择文件夹", request_language(request.headers.get("accept-language", ""))).replace("'", "''")
+    title = title_raw.replace("'", "''")
     ps_script = (
         "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
         "Add-Type -AssemblyName System.Windows.Forms; "

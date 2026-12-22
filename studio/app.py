@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Tela Studio v0.5.1 — Visual Workbench & Production Backend for sfumato-ai/tela."""
+"""Tela Studio v0.5.7 — Visual Workbench & Production Backend for sfumato-ai/tela."""
 
 from __future__ import annotations
 
@@ -24,9 +24,9 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 import requests
 
-STUDIO_VERSION = "0.5.3"
+STUDIO_VERSION = "0.5.7"
 RECOMMENDED_TELA_VERSION = "0.5.1"
-BEST_TELA_VERSION = "0.5.22"
+BEST_TELA_VERSION = "0.5.25"
 os.environ.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
 
 from studio.i18n import message, request_language
@@ -68,6 +68,7 @@ from studio.core.config_store import (
     _SESSION_PROMPTS_LOCK, _VALID_PROMPT_KINDS, _atomic_write_json, _fallback_model_roots,
     _norm_model_dir_key, _normalize_extra_models_dirs, _normalize_gpu_limit,
     _normalize_model_download_source, _normalize_ram_budget_mode, _normalize_text_quant,
+    _normalize_video_codec, _normalize_video_preset,
     _normalize_vram_budget_mode, _normalize_vram_policy, _prompt_short_title,
     _resolve_comfy_models_dir, _safe_float, _safe_int, _tela_runtime_env, delete_session_prompt,
 )
@@ -145,6 +146,7 @@ async def _static_no_cache_middleware(request: Request, call_next):
 app.include_router(workspace_router)
 app.include_router(generation_router)
 app.include_router(system_ops_router)
+app.include_router(canvas_router)
 
 
 # ==============================================================================
@@ -201,6 +203,20 @@ def _open_app_window(url: str) -> None:
     webbrowser.open(url)
 
 
+def _auto_canvas_patch_worker() -> None:
+    """Background check after startup: reinstall the latest canvas patch if the
+    bundled copy was rolled back by a Studio self-update. Skipped silently when
+    offline, up to date, or explicitly disabled via TELA_DISABLE_AUTO_PATCH=1."""
+    if os.environ.get("TELA_DISABLE_AUTO_PATCH") == "1":
+        return
+    time.sleep(4)
+    try:
+        from studio.canvas_patch_updater import auto_update_on_startup
+        auto_update_on_startup()
+    except Exception:
+        pass
+
+
 def main() -> None:
     global _UVICORN_SERVER
     import uvicorn
@@ -225,6 +241,7 @@ def main() -> None:
     print("========================================================\n")
     if os.environ.get("TELA_NO_BROWSER") != "1":
         threading.Thread(target=_open_app_window, args=(url,), daemon=True).start()
+    threading.Thread(target=_auto_canvas_patch_worker, daemon=True).start()
     config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")
     server = uvicorn.Server(config)
     _core_context._UVICORN_SERVER = server

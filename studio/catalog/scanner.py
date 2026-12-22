@@ -393,7 +393,11 @@ def scan_models_directory(
         lora_dir = _cat_base(root, "loras")
         for p in _root_cat_files(root, "loras"):
             rel_name = p.name if p.parent == lora_dir else str(p.relative_to(lora_dir)).replace("\\", "/")
-            dedupe_key = rel_name.lower() if p.name.lower() == "diffusion_pytorch_model.safetensors" else p.name.lower()
+            dedupe_key = (
+                rel_name.lower()
+                if p.name.lower() in ("diffusion_pytorch_model.safetensors", "adapter.safetensors")
+                else p.name.lower()
+            )
             st_size = p.stat().st_size
             if dedupe_key in seen_loras or st_size <= 1024 * 1024:
                 continue
@@ -586,29 +590,41 @@ def scan_models_directory(
                     "from_fallback": is_fb,
                 })
 
-    # 5c. Scan latent_upscale_models/ (tela v0.5.20+ 3D-Conv latent upscalers)
+    # 5c. Scan latent_upscale_models/ (tela v0.5.20+ 3D-Conv & v0.5.24+ TaoMate-RefVSR latent upscalers)
     seen_lu: set[str] = set()
     for root, is_fb in search_roots:
         lu_dir = _cat_base(root, "latent_upscale_models")
         for p in _root_cat_files(root, "latent_upscale_models"):
-            lkey = p.name.lower()
+            rel_lu = p.name if p.parent == lu_dir else str(p.relative_to(lu_dir)).replace("\\", "/")
+            lkey = rel_lu.lower() if p.name.lower() == "upsampler.safetensors" else p.name.lower()
             if lkey in seen_lu or p.stat().st_size < 1024 * 1024:
                 continue
             lh = inspect_latent_upscaler_header(p)
             if not lh.get("is_latent_upscaler"):
                 continue
-            rel_lu = p.name if p.parent == lu_dir else str(p.relative_to(lu_dir)).replace("\\", "/")
             if lh["valid"]:
                 seen_lu.add(lkey)
-                is_lms = "lms" in rel_lu.lower()
+                lu_low = rel_lu.lower()
+                is_refvsr = (
+                    "taomate" in lu_low
+                    or "refvsr" in lu_low
+                    or p.name.lower() == "upsampler.safetensors"
+                )
+                is_lms = (not is_refvsr) and ("lms" in lu_low)
+                variant = "taomate_refvsr" if is_refvsr else ("lms_v01" if is_lms else "3d_conv_v1")
+                label = (
+                    "TaoMate-RefVSR 2K (RefVSR)"
+                    if is_refvsr
+                    else ("H3 LMS v0.1 (锐度增强)" if is_lms else "H3 3D-Conv v1 (自然通用)")
+                )
                 result["available_latent_upscalers"].append({
                     "filename": rel_lu,
                     "abs_path": str(p),
                     "size_gb": round(p.stat().st_size / (1024**3), 2),
                     "channels": lh["channels"],
                     "precision": lh["precision"],
-                    "variant": "lms_v01" if is_lms else "3d_conv_v1",
-                    "label": "H3 LMS v0.1 (锐度增强)" if is_lms else "H3 3D-Conv v1 (自然通用)",
+                    "variant": variant,
+                    "label": label,
                     "from_fallback": is_fb,
                     "source_root": str(root),
                 })

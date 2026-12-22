@@ -171,8 +171,8 @@ def _cfg(models_dir: Path, **overrides) -> dict:
 
 class VersionCapsAndDoctorV0521Tests(unittest.TestCase):
     def test_best_version_and_v0521_capabilities_matrix(self):
-        self.assertEqual(studio_app.BEST_TELA_VERSION, "0.5.22")
-        self.assertEqual(core_context.BEST_TELA_VERSION, "0.5.22")
+        self.assertEqual(studio_app.BEST_TELA_VERSION, "0.5.25")
+        self.assertEqual(core_context.BEST_TELA_VERSION, "0.5.25")
 
         caps_20 = studio_app.compute_tela_capabilities("0.5.20", probe_cli=False)
         caps_21 = studio_app.compute_tela_capabilities("0.5.21", probe_cli=False)
@@ -194,8 +194,11 @@ class VersionCapsAndDoctorV0521Tests(unittest.TestCase):
 
         if studio_app.TELA_EXE.is_file():
             live_ver = studio_app.get_tela_version()
-            self.assertTrue(
-                live_ver.startswith("0.5.21") or live_ver.startswith("0.5.22"),
+            parsed_live = studio_app.parse_semver(live_ver)
+            self.assertIsNotNone(parsed_live, f"Unexpected bin/tela.exe version: {live_ver}")
+            self.assertGreaterEqual(
+                parsed_live,
+                (0, 5, 21),
                 f"Unexpected bin/tela.exe version: {live_ver}",
             )
             live_caps = studio_app.compute_tela_capabilities(live_ver, probe_cli=True)

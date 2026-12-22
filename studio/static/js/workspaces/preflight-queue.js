@@ -7,7 +7,7 @@ import {
   state, DEFAULT_STEP, SchemaMigrator, saveWorkspacePrefs,
 } from '../core/store-schema.js';
 import {
-  esc, numOr, toast, registerActions, _parseSizePairJs, getActiveCanvasSize, buildThumbUrl,
+  esc, numOr, toast, registerActions, invokeAction, _parseSizePairJs, getActiveCanvasSize, buildThumbUrl,
 } from '../core/binding-actions.js';
 import {
   callApiJson, fetchWithAbort, showRunningTask, callStartTaskWatch,
@@ -52,7 +52,7 @@ function _pqSetVal(id, v) {
 export async function loadStatus() {
   try {
     appStatus = await callApiJson('/api/status');
-    document.getElementById('verTag').textContent = 'v' + (appStatus.version || '0.5.3');
+    document.getElementById('verTag').textContent = 'v' + (appStatus.version || '0.5.7');
     const wasBooted = !!window._booted;
     const savedUiMode = appStatus.config?.user_ui_mode;
     if (savedUiMode && !wasBooted) mode = savedUiMode === 'pro' ? 'pro' : 'beginner';
@@ -111,6 +111,7 @@ export async function loadRecipes() {
     const data = await callApiJson('/api/recipes');
     recipes = data.recipes || [];
     renderRecipePills();
+    invokeAction('renderBeginnerPresetDocks');
   } catch {}
 }
 
@@ -144,7 +145,7 @@ export function showRecipeHover(id) {
 export function renderRecipePills() {
   const row = document.getElementById('recipePillRow');
   const builtins = recipes.filter(r => r.builtin);
-  const customs = recipes.filter(r => !r.builtin);
+  const customs = recipes.filter(r => !r.builtin && (r.target_task || 'video') === 'video');
   if (row) {
     row.innerHTML = builtins.map(r => {
       const title = r.short_name || r.name;
@@ -173,6 +174,7 @@ export function renderRecipePills() {
   }
   showRecipeHover('');
   syncBeginnerRecipeSelect();
+  invokeAction('pwSyncProPresetBars');
 }
 
 export function deleteSelectedCustomRecipe() {
@@ -281,6 +283,8 @@ export function applyRecipe(id, opts = {}) {
   _pqSetVal('pvWarm', p.spark_warmup ?? '');
   _pqSetVal('pvMinRows', p.spark_min_rows ?? '');
   _pqSetVal('pvStepCache', p.step_cache || 'off');
+  _pqSetVal('pvSpectral', p.spectral || 'off');
+  state.video.spectral = p.spectral || 'off';
   const wm = p.window_mode || 'auto';
   _pqSetVal('pvWinMode', wm);
   document.getElementById('pvWinManualRow').classList.toggle('hidden', wm !== 'manual');
@@ -350,6 +354,7 @@ export async function saveCurrentAsRecipe() {
     spark_warmup: document.getElementById('pvWarm').value ? Number(document.getElementById('pvWarm').value) : null,
     spark_min_rows: document.getElementById('pvMinRows').value ? Number(document.getElementById('pvMinRows').value) : null,
     step_cache: document.getElementById('pvStepCache').value,
+    spectral: document.getElementById('pvSpectral')?.value || state.video.spectral || 'off',
     window_mode: document.getElementById('pvWinMode').value,
     guidance: document.getElementById('pvGuidance')?.value?.trim() || '',
     slg: document.getElementById('pvSlg')?.value?.trim() || '',
@@ -462,7 +467,105 @@ function _pqSharedLatentUpscaleFields(st) {
     latent_upscaler_denoise: numOr(st.latentUpscalerDenoise, 0.45),
     latent_upscaler_scale: Number(st.latentUpscalerScale) || 2,
     latent_upscaler_size: st.latentUpscalerSize || '',
+    latent_upscaler_steps: [1, 2].includes(Number(st.latentUpscalerSteps)) ? Number(st.latentUpscalerSteps) : 0,
   };
+}
+
+function _pqInferVideoOverlayRole(out) {
+  const sub = String(out?.video_submode || 'standard');
+  if (sub === 'inpaint' || sub === 'multiref') return 'ref2va';
+  if (sub === 'fl2va') return 'fl2va';
+  const hasRefmod = Array.isArray(out?.refmods) && out.refmods.length > 0;
+  if (sub === 'extend' || sub === 'dub') return hasRefmod ? 'ref2va' : 'fl2va';
+  return (String(out?.ref_image || '').trim() || hasRefmod) ? 'ref2va' : 'fl2va';
+}
+
+function _pqResolvePresetLora(rawLora, preferRole = '') {
+  if (!rawLora || rawLora === 'none' || rawLora === 'auto') return rawLora || 'none';
+  const loras = appStatus?.models?.available_loras || [];
+  const fn = l => String(l.filename || '').toLowerCase();
+  const roleOk = l => !preferRole || !l.role || l.role === 'general' || l.role === preferRole;
+  const pick = pred => (preferRole ? loras.find(l => l.role === preferRole && pred(fn(l))) : null) || loras.find(l => roleOk(l) && pred(fn(l)));
+  const fb = () => (preferRole ? loras.find(l => l.role === preferRole && /lightx2v|turbo|pika|anyflow/i.test(fn(l)))?.filename : '') || 'none';
+  if (rawLora === 'auto_lightx2v') return (preferRole === 'ref2va' ? pick(f => f.includes('ref2v_turbo_8step')) : null)?.filename || pick(f => f.includes('fl2v_turbo_8step') || (f.includes('turbo_8step') && f.includes('lightx2v')))?.filename || fb();
+  if (rawLora === 'auto_lightx2v_4step') return pick(f => f.includes('4step') && (f.includes('lightx2v') || f.includes('turbo')))?.filename || pick(f => f.includes('fl2v_turbo_8step'))?.filename || fb();
+  if (rawLora === 'auto_anyflow2') return pick(f => f.includes('anyflow'))?.filename || fb();
+  if (rawLora === 'auto_pika_8step') return pick(f => f.includes('pika') && f.includes('8step'))?.filename || pick(f => f.includes('pika'))?.filename || fb();
+  if (rawLora === 'auto_pika') return pick(f => f.includes('pika') && !f.includes('8step'))?.filename || pick(f => f.includes('pika'))?.filename || fb();
+  if (preferRole) {
+    const cur = loras.find(l => l.filename === rawLora);
+    if (cur && cur.role && cur.role !== 'general' && cur.role !== preferRole) return fb();
+  }
+  return rawLora;
+}
+
+function _pqOverlayBeginnerPreset(kind, body) {
+  if (mode !== 'beginner') return body;
+  const ap = state[kind]?.activePreset;
+  const p = ap && typeof ap === 'object' ? ap.params : null;
+  if (!p || typeof p !== 'object') return body;
+  const out = { ...body };
+  const sl = ap?.slots || null;
+  const bp = state[kind]?.begPlugins || null;
+  if (p.checkpoint && p.checkpoint !== 'auto') out.checkpoint = p.checkpoint;
+  if (p.dit_quant) out.dit_quant = p.dit_quant;
+  if (p.attn_quant) out.attn_quant = p.attn_quant;
+  if (p.vae_dec_quant) out.vae_dec_quant = p.vae_dec_quant;
+  if (p.lora_strength != null) out.lora_strength = Number(p.lora_strength);
+  if (p.upscaler != null) out.upscaler = p.upscaler;
+  if (p.upscaler_scale != null) out.upscaler_scale = Number(p.upscaler_scale);
+  if (p.upscaler_detail != null) out.upscaler_detail = Number(p.upscaler_detail);
+  if (p.upscaler_color_fix) out.upscaler_color_fix = p.upscaler_color_fix;
+  if (p.upscaler_tile != null) out.upscaler_tile = Math.round(Number(p.upscaler_tile) || 0);
+  if (p.refiner_residency) out.refiner_residency = p.refiner_residency;
+  if (p.metadata_mode) out.metadata_mode = p.metadata_mode;
+  if (Array.isArray(p.extra_loras)) out.extra_loras = p.extra_loras.filter(x => x && x.file).map(x => ({ ...x }));
+  if (kind === 'video' || kind === 'swap') {
+    if (p.lora2 != null) out.lora2 = p.lora2;
+    if (p.lora2_strength != null) out.lora2_strength = Number(p.lora2_strength);
+    if (p.sampler) out.sampler = p.sampler;
+    if (p.steps != null) out.steps = Math.round(Number(p.steps) || 0);
+    if (p.cfg != null) out.cfg = Number(p.cfg) || 1.0;
+    if (p.shift != null) out.shift = String(p.shift);
+    if (p.knots != null) out.knots = String(p.knots);
+    if (p.spark_mode) out.spark_mode = p.spark_mode;
+    if ('spark_tau' in p) out.spark_tau = p.spark_tau;
+    if ('spark_warmup' in p) out.spark_warmup = p.spark_warmup;
+    if ('spark_min_rows' in p) out.spark_min_rows = p.spark_min_rows;
+    if (p.spark_reblock_reuse) out.spark_reblock_reuse = p.spark_reblock_reuse;
+    if (p.ref_cache) out.ref_cache = p.ref_cache;
+    if (p.step_cache) out.step_cache = p.step_cache;
+    if (p.spectral) out.spectral = p.spectral;
+    if (p.window_mode) out.window_mode = p.window_mode;
+    if (p.latent_upscaler != null) out.latent_upscaler = p.latent_upscaler;
+    if (p.latent_upscaler_mode) out.latent_upscaler_mode = p.latent_upscaler_mode;
+    if (p.latent_upscaler_scale != null) out.latent_upscaler_scale = Number(p.latent_upscaler_scale) || 2;
+    if (p.latent_upscaler_denoise != null) out.latent_upscaler_denoise = Number(p.latent_upscaler_denoise);
+    if (p.mp && !out.mp) out.mp = String(p.mp);
+    if (kind === 'video' && p.dwd_adapter != null) out.dwd_adapter = p.dwd_adapter;
+    if (kind === 'swap' && p.swap_engine) out.swap_engine = p.swap_engine;
+    if (kind === 'swap' && p.pins != null && !state.swap.pins) out.pins = String(p.pins);
+    if (kind === 'swap' && p.keyframe_until != null) out.keyframe_until = Number(p.keyframe_until);
+  } else if (kind === 'image') {
+    if (p.megapixels && !out.megapixels) out.megapixels = String(p.megapixels);
+    if (p.steps != null) out.steps = Math.round(Number(p.steps) || 0);
+    if (p.cfg != null) out.cfg = Number(p.cfg) || 1.0;
+    if (p.sampler) out.sampler = p.sampler;
+  }
+  const latMounted = kind !== 'image' && sl?.upscale?.latent && sl.upscale.latent !== 'off';
+  const pixMounted = !!(sl?.upscale?.pixel && sl.upscale.pixel !== 'off');
+  if (bp) {
+    if (latMounted) out.latent_upscaler = bp.latent ? sl.upscale.latent : 'off';
+    if (pixMounted) out.upscaler = bp.pixel ? sl.upscale.pixel : 'off';
+  }
+  const wantRole = kind === 'video' ? _pqInferVideoOverlayRole(out) : (p.prefer_role || '');
+  if (kind === 'video') {
+    const ckLow = String(out.checkpoint || '').toLowerCase();
+    if ((wantRole === 'ref2va' && ckLow.includes('fl2va') && !ckLow.includes('ref2va'))
+      || (wantRole === 'fl2va' && ckLow.includes('ref2va') && !ckLow.includes('fl2va'))) out.checkpoint = 'auto';
+  }
+  if (p.lora != null) out.lora = _pqResolvePresetLora(p.lora, wantRole);
+  return out;
 }
 
 function _pqSharedV0521Fields(pfx, isPro) {
@@ -491,6 +594,7 @@ function _pqBuildSwapPayload(forSubmit = false) {
     ref_tokens: (!isRemake && isPro) ? document.getElementById('psRefTokens').value : 'full',
     use_codecopsd: !isRemake && isPro && document.getElementById('psRefTokens').value === 'codec',
     ref_cache: isPro ? (document.getElementById('psRefCache')?.value || 'off') : 'off',
+    spectral: isPro ? (document.getElementById('psSpectral')?.value || state.swap.spectral || 'off') : 'off',
     pins: isRemake ? (state.swap.pins || '') : '',
     keyframe_until: isRemake ? (state.swap.keyframeUntil ?? 0.9) : 0.9,
     ref_mask: isPro ? state.swap.maskPath : '',
@@ -502,7 +606,7 @@ function _pqBuildSwapPayload(forSubmit = false) {
     guide_video: state.swap.vidPath || (forSubmit ? '' : '<guide_video>'),
     role_desc: state.swap.roleDesc,
     target_desc: state.swap.target,
-    custom_prompt: (isPro || state.swap.engine === 'viggle_edit') ? state.swap.customPrompt : '',
+    custom_prompt: state.swap.customPrompt || '',
     char_type: state.swap.charType,
     prompt_style: isPro ? document.getElementById('pSwapStyle').value : 'concise',
     is_turnaround: state.swap.isTurnaround,
@@ -543,7 +647,7 @@ function _pqBuildSwapPayload(forSubmit = false) {
     expert_override: isPro && expertOverride
   };
   if (!forSubmit) body.clip_duration = clipDur;
-  return body;
+  return _pqOverlayBeginnerPreset('swap', body);
 }
 
 export function buildSwapPayload(forSubmit = false) {
@@ -609,7 +713,7 @@ function _pqBuildVideoPayload(forSubmit = false) {
         return copy;
       })
     : [];
-  return {
+  return _pqOverlayBeginnerPreset('video', {
     checkpoint: ckptVal,
     lora: state.video.lora, lora_strength: state.video.loraStr,
     lora_mode: isPro ? document.getElementById('pvLoraMode').value : 'auto',
@@ -635,8 +739,8 @@ function _pqBuildVideoPayload(forSubmit = false) {
     ref_items: vsub === 'multiref'
       ? state.video.multiItems.map(x => _formatRefWithModifiers(x))
       : (vsub === 'shots' ? (state.video.shotsRefs || []).map(x => _formatRefWithModifiers(x)) : []),
-    first_frame: (vsub === 'fl2va' || isShotsFrames) ? state.video.firstPath : '',
-    last_frame: (vsub === 'fl2va' || isShotsFrames) ? state.video.lastPath : '',
+    first_frame: (vsub === 'fl2va' || vsub === 'multiref' || isShotsFrames) ? (state.video.firstPath || '') : '',
+    last_frame: (vsub === 'fl2va' || vsub === 'multiref' || isShotsFrames) ? (state.video.lastPath || '') : '',
     audio_file: state.video.audioMode === 'custom_file' ? state.video.audioPath : '',
     canvas_path: vsub === 'inpaint' ? state.video.canvasPath : '',
     mask_path: vsub === 'inpaint' ? state.video.maskPath : '',
@@ -671,6 +775,7 @@ function _pqBuildVideoPayload(forSubmit = false) {
     spark_warmup: carrySampling && document.getElementById('pvWarm').value ? Number(document.getElementById('pvWarm').value) : null,
     spark_min_rows: carrySampling && document.getElementById('pvMinRows').value ? Number(document.getElementById('pvMinRows').value) : null,
     step_cache: carrySampling ? document.getElementById('pvStepCache').value : 'off',
+    spectral: carrySampling ? (document.getElementById('pvSpectral')?.value || state.video.spectral || 'off') : 'off',
     window_mode: isPro ? document.getElementById('pvWinMode').value : (dwdVal ? 'off' : 'auto'),
     window_frames: isPro ? Math.round(numOr(document.getElementById('pvWinF').value, 141)) : 141,
     window_overlap: isPro ? Math.round(numOr(document.getElementById('pvWinO').value, 39)) : 39,
@@ -692,14 +797,18 @@ function _pqBuildVideoPayload(forSubmit = false) {
     ..._pqSharedV0521Fields('pv', isPro),
     extra_args: isPro ? document.getElementById('pvExtra').value : '',
     expert_override: isPro && expertOverride
-  };
+  });
+}
+
+export function buildVideoPayload(forSubmit = false) {
+  return _pqBuildVideoPayload(forSubmit);
 }
 
 function _pqBuildImagePayload() {
   const isPro = mode === 'pro';
   const imgSub = state.image.submode || 'standard';
   const isImgInpaint = imgSub === 'inpaint';
-  return {
+  return _pqOverlayBeginnerPreset('image', {
     image_submode: imgSub,
     checkpoint: isPro ? document.getElementById('piCkpt').value : 'auto',
     lora: state.image.lora, lora_strength: state.image.loraStr,
@@ -733,7 +842,7 @@ function _pqBuildImagePayload() {
     ..._pqSharedV0521Fields('pi', isPro),
     extra_args: isPro ? document.getElementById('piExtra').value : '',
     expert_override: isPro && expertOverride
-  };
+  });
 }
 
 function _pqValidateSwap() {
@@ -751,7 +860,10 @@ function _pqValidateUpscale() {
 function _pqValidateVideo() {
   const vsub = state.video.submode || 'standard';
   if (vsub === 'fl2va' && !state.video.firstPath && !state.video.lastPath) return '首尾帧模式请至少上传起始首帧或结束尾帧图';
-  if (vsub === 'multiref' && !(state.video.multiItems || []).length && !(state.video.refmods || []).length) return '多参合拍模式请先添加至少 1 个参考素材或 RefMod';
+  if (vsub === 'multiref') {
+    if (mode === 'beginner' && !(state.video.multiItems || []).some(x => x.media_type === 'image' || !x.media_type)) return '已开启多图锁脸插件，请先上传至少 1 张人物参考图';
+    if (!(state.video.multiItems || []).length && !(state.video.refmods || []).length && !state.video.firstPath && !state.video.lastPath) return '多参合拍模式请先添加至少 1 个参考素材、RefMod 或首尾帧';
+  }
   if (vsub === 'inpaint') {
     if (!state.video.canvasPath) return '局部重绘模式请先上传原视频底板 (--canvas)';
     if (state.video.facefix && !state.video.maskPath) return '开启局部精修 (--facefix) 请同时上传黑白遮罩 (--mask)';
@@ -890,6 +1002,7 @@ function _pqPatchLatentUpscaler(kind, px, patch) {
   if (patch.latent_upscaler_denoise != null) { _pqSetVal(px + 'LuDenoise', patch.latent_upscaler_denoise); syncLatentUpscale(kind, 'denoise', patch.latent_upscaler_denoise); }
   if (patch.latent_upscaler_size != null) { _pqSetVal(px + 'LuSize', patch.latent_upscaler_size); syncLatentUpscale(kind, 'size', patch.latent_upscaler_size); }
   if (patch.latent_upscaler_scale != null) { _pqSetVal(px + 'LuScaleSel', String(patch.latent_upscaler_scale)); syncLatentUpscale(kind, 'scaleSel', patch.latent_upscaler_scale); }
+  if (patch.latent_upscaler_steps != null) { _pqSetVal(px + 'LuSteps', String(patch.latent_upscaler_steps)); syncLatentUpscale(kind, 'steps', patch.latent_upscaler_steps); }
 }
 
 function _pqPatchV0521Fields(px, patch) {
@@ -937,8 +1050,9 @@ export async function applyFixPatch(patch) {
     if (patch.lora != null) syncVidField('lora', patch.lora, { skipAlign: true });
     [
       ['sampler', 'pvSampler'], ['steps', 'pvSteps'], ['knots', 'pvKnots'],
-      ['shift', 'pvShift'], ['step_cache', 'pvStepCache'], ['spark_mode', 'pvSpark'],
+      ['shift', 'pvShift'], ['step_cache', 'pvStepCache'], ['spectral', 'pvSpectral'], ['spark_mode', 'pvSpark'],
     ].forEach(([k, id]) => { if (patch[k] != null) { _pqSetVal(id, patch[k]); state.video.proCustomized = true; } });
+    if (patch.spectral != null) state.video.spectral = String(patch.spectral);
     if (patch.cfg != null) {
       _pqSetVal('pvCfg', patch.cfg);
       document.getElementById('pvNegWrap').classList.toggle('hidden', Number(patch.cfg) <= 1);
@@ -1014,8 +1128,9 @@ export async function applyFixPatch(patch) {
     [
       ['lora_mode', 'psLoraMode'], ['lora2', 'psLora2'], ['ref_tokens', 'psRefTokens'],
       ['steps', 'psSteps'], ['cfg', 'psCfg'], ['sampler', 'psSampler'], ['knots', 'psKnots'],
-      ['shift', 'psShift'], ['step_cache', 'psStepCache'], ['spark_mode', 'psSpark'],
+      ['shift', 'psShift'], ['step_cache', 'psStepCache'], ['spectral', 'psSpectral'], ['spark_mode', 'psSpark'],
     ].forEach(([k, id]) => { if (patch[k] != null) _pqSetVal(id, patch[k]); });
+    if (patch.spectral != null) state.swap.spectral = String(patch.spectral);
     if ('spark_tau' in patch) _pqSetVal('psTau', patch.spark_tau ?? '');
     if ('spark_warmup' in patch) _pqSetVal('psWarm', patch.spark_warmup ?? '');
     if ('spark_min_rows' in patch) _pqSetVal('psMinRows', patch.spark_min_rows ?? '');
@@ -1062,6 +1177,17 @@ export async function applyFixPatch(patch) {
     _pqPatchChainedUpscaler('image', patch, true);
     _pqPatchV0521Fields('pi', patch);
     if (patch.extra_args != null) _pqSetVal('piExtra', patch.extra_args);
+  }
+  if (mode === 'beginner' && state[task]?.activePreset?.params) {
+    const ap = state[task].activePreset;
+    ['checkpoint', 'dit_quant', 'attn_quant', 'vae_dec_quant', 'lora', 'lora2', 'mp', 'megapixels', 'latent_upscaler', 'upscaler', 'steps', 'sampler', 'knots', 'shift', 'cfg', 'spark_mode', 'spark_reblock_reuse', 'ref_cache', 'step_cache'].forEach(k => {
+      if (patch[k] != null) ap.params[k] = patch[k];
+    });
+    if (state[task].begPlugins) {
+      if (patch.latent_upscaler != null) state[task].begPlugins.latent = patch.latent_upscaler !== 'off';
+      if (patch.upscaler != null) state[task].begPlugins.pixel = patch.upscaler !== 'off';
+    }
+    invokeAction('renderBeginnerPresetDocks');
   }
   if (!(task === 'video' && aiVidPromptFailed)) toast('已一键修复参数冲突');
   aiVidPromptFailed = false;
@@ -1660,6 +1786,6 @@ registerActions({
   debouncedLoadHistory, loadHistoryList, toggleHistorySelectAll, toggleHistorySelectOne,
   _historyParamsTableHtml, renderHistoryPane, rerunHistoryTask, handoffHistoryToUpscale,
   prefillFromHistory, deleteHistoryTask, deleteSelectedHistory, clearAllHistory,
-  buildSwapPayload,
+  buildSwapPayload, buildVideoPayload,
 });
 Object.assign(globalThis, { FRONTEND_TASK_REGISTRY });

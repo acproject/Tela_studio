@@ -441,7 +441,7 @@ class ReleaseWhitelistTests(unittest.TestCase):
                 fp = fake_root / req
                 fp.parent.mkdir(parents=True, exist_ok=True)
                 if req == "studio/app.py":
-                    fp.write_bytes(b'STUDIO_VERSION = "0.5.3"\nRECOMMENDED_TELA_VERSION = "0.5.1"\nBEST_TELA_VERSION = "0.5.22"\n')
+                    fp.write_bytes(b'STUDIO_VERSION = "0.5.5"\nRECOMMENDED_TELA_VERSION = "0.5.1"\nBEST_TELA_VERSION = "0.5.24"\n')
                 elif req in protected_set and (repo_root / req).is_file():
                     fp.write_bytes((repo_root / req).read_bytes())
                 else:

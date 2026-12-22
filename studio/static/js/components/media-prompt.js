@@ -182,11 +182,12 @@ export function pickFile(target) {
   const inp = document.getElementById('globalFileInput');
   inp.value = '';
   const isShotRm = target.startsWith('shotRefmod:');
-  inp.multiple = (target === 'vidMulti' || target === 'imgRef' || target === 'swapExtra' || target === 'refmodSrc' || isShotRm);
+  inp.multiple = (target === 'vidMulti' || target === 'imgRef' || target === 'swapExtra' || target === 'refmodSrc' || target === 'shotsGlobalRef' || target === 'shotsGlobalAudio' || isShotRm);
   if (target === 'comfyJson') inp.accept = '.json,application/json';
   else if (target === 'swapVid' || target === 'vidCanvas' || target === 'vidDetectCuts' || target === 'vidExtend' || target === 'vidDub') inp.accept = '.mp4,.mov,.mkv,.webm,.avi,video/*';
   else if (target === 'vidMask') inp.accept = 'image/*,video/*';
-  else if (target === 'vidAudio') inp.accept = '.wav,.mp3,.m4a,.flac,.ogg,audio/*';
+  else if (target === 'vidAudio' || target === 'shotsGlobalAudio') inp.accept = '.wav,.mp3,.m4a,.flac,.ogg,audio/*';
+  else if (target === 'shotsGlobalRef') inp.accept = 'image/*,.wav,.mp3,.m4a,.flac,.ogg,audio/*';
   else if (target === 'upscaleInput' || target === 'vidControl' || target === 'swapControl') inp.accept = 'image/*,video/*';
   else if (target === 'vidMulti' || target === 'refmodSrc' || isShotRm) inp.accept = 'image/*,video/*,.wav,.mp3,.m4a,.flac,.ogg';
   else inp.accept = 'image/*';
@@ -213,7 +214,8 @@ export function acceptDroppedFile(target, f) {
   const kind = classifyDroppedFile(f);
   if (target === 'comfyJson') return kind === 'json' ? '' : '请拖入工作流配置文件';
   if (target === 'swapVid' || target === 'vidCanvas' || target === 'vidDetectCuts' || target === 'vidExtend' || target === 'vidDub') return kind === 'video' ? '' : '该上传框仅支持视频文件';
-  if (target === 'vidAudio') return kind === 'audio' ? '' : '该上传框仅支持音频文件';
+  if (target === 'vidAudio' || target === 'shotsGlobalAudio') return kind === 'audio' ? '' : '该上传框仅支持音频文件';
+  if (target === 'shotsGlobalRef') return (kind === 'image' || kind === 'audio') ? '' : '该上传框仅支持图片或音频文件';
   if (target === 'vidMask' || target === 'upscaleInput' || target === 'vidControl' || target === 'swapControl') return (kind === 'image' || kind === 'video') ? '' : '该上传框仅支持图片或视频文件';
   if (target === 'vidMulti' || target === 'refmodSrc' || target.startsWith('shotRefmod:')) return (kind === 'image' || kind === 'video' || kind === 'audio') ? '' : '请拖入图片或音视频文件';
   return kind === 'image' ? '' : '该上传框仅支持图片文件';
@@ -231,7 +233,7 @@ export async function uploadFilesToTarget(target, fileList) {
     return;
   }
   const isShotRm = target.startsWith('shotRefmod:');
-  const allowMulti = isShotRm || ['vidMulti', 'imgRef', 'swapExtra', 'refmodSrc'].includes(target);
+  const allowMulti = isShotRm || ['vidMulti', 'imgRef', 'swapExtra', 'refmodSrc', 'shotsGlobalRef', 'shotsGlobalAudio'].includes(target);
   let files = allowMulti ? raw : [raw[0]];
   if (target === 'swapExtra') {
     const curLen = Array.isArray(state.swap.extraRefs) ? state.swap.extraRefs.length : 0;
@@ -281,6 +283,8 @@ export function bindDropZones() {
     if (activeRefDrag) return null;
     const swapExtraDrop = node?.closest?.('#bSwapExtraWrap, #pSwapExtraWrap');
     if (swapExtraDrop) return { drop: swapExtraDrop, target: 'swapExtra', cls: 'drag-over' };
+    const shotsGlobalDrop = node?.closest?.('#bShotsGlobalRefsBox, #pShotsGlobalRefsBox');
+    if (shotsGlobalDrop) return { drop: shotsGlobalDrop, target: 'shotsGlobalRef', cls: 'drag-over' };
     const drop = node?.closest?.('.drop[onclick*="pickFile("]');
     if (!drop) return null;
     const m = (drop.getAttribute('onclick') || '').match(/pickFile\('([^']+)'\)/);
@@ -379,7 +383,9 @@ export function applyUploadedFile(target, d) {
       if (vDur <= 5.5) invokeAction('syncSwapField', 'start', 0);
       else if ((state.swap.startSec || 0) + 5.17 > vDur) invokeAction('syncSwapField', 'start', Math.max(0, Math.floor((vDur - 5.2) * 2) / 2));
     }
+    state.swap.lastCutInfo = null;
     invokeAction('renderSwapDrops');
+    invokeAction('bwOnSwapVideoUploaded');
     invokeAction('renderSwapAiInputsSummary');
     invokeAction('syncSwapField', 'aspect', state.swap.aspect);
     if (state.swap.engine !== 'viggle_edit' && appStatus?.llm_enabled && appStatus?.config?.llm_auto_analyze) invokeAction('aiAnalyzeSwap', 'video');
@@ -424,10 +430,15 @@ export function applyUploadedFile(target, d) {
     state.video.lastPath = d.path; state.video.lastUrl = d.url; state.video.lastThumbUrl = d.thumb_url || buildThumbUrl(d.url, '', 360); state.video.lastName = d.orig_name; state.video.lastMeta = d.meta || null;
     invokeAction('renderVidDrops');
     if (!state.video.firstPath) applySuggestedMediaAspect('video', d.meta, d.url);
-  } else if (target === 'shotsGlobalRef') {
+  } else if (target === 'shotsGlobalRef' || target === 'shotsGlobalAudio') {
     if (!Array.isArray(state.video.shotsRefs)) state.video.shotsRefs = [];
-    if (state.video.shotsRefs.length >= 9) return toast('全局参考图最多支持 9 张');
-    state.video.shotsRefs.push({ path: d.path, url: d.url, name: d.orig_name, media_type: d.media_type || 'image', sizeMode: '', promptOnly: false });
+    const mType = d.media_type === 'audio' || target === 'shotsGlobalAudio' ? 'audio' : 'image';
+    const isAudItem = (x) => x?.media_type === 'audio' || /\.(wav|mp3|m4a|flac|ogg|aac)$/i.test(x?.path || x?.name || '');
+    const imgCnt = state.video.shotsRefs.filter(x => !isAudItem(x)).length;
+    const audCnt = state.video.shotsRefs.filter(isAudItem).length;
+    if (mType === 'image' && imgCnt >= 9) return toast('全局参考图最多支持 9 张');
+    if (mType === 'audio' && audCnt >= 16) return toast('全局音色参考最多支持 16 条');
+    state.video.shotsRefs.push({ path: d.path, url: d.url, name: d.orig_name, media_type: mType, sizeMode: '', promptOnly: false });
     invokeAction('renderShotsGlobalRefs');
     refreshCompatibilitySelects();
     updateStepSummaries();
@@ -694,9 +705,37 @@ export function _dropDimPill(meta) {
     : '';
 }
 
+export function _parseRefItemModifiers(raw) {
+  let rem = String(raw || '').trim();
+  if (!rem) return { path: '', sizeMode: '', promptOnly: false };
+  let sizeMode = '';
+  let promptOnly = false;
+  while (rem) {
+    const low = rem.toLowerCase();
+    if (low.endsWith(':prompt') && rem.length > 7) {
+      promptOnly = true;
+      rem = rem.slice(0, -7);
+      continue;
+    }
+    if (low.endsWith(':match') && rem.length > 6) {
+      sizeMode = 'match';
+      rem = rem.slice(0, -6);
+      continue;
+    }
+    if (low.endsWith(':max') && rem.length > 4) {
+      sizeMode = 'max';
+      rem = rem.slice(0, -4);
+      continue;
+    }
+    break;
+  }
+  return { path: rem.trim(), sizeMode, promptOnly };
+}
+
 export function _formatRefWithModifiers(it) {
   if (!it || !it.path) return '';
-  let out = String(it.path);
+  let out = _parseRefItemModifiers(it.path).path;
+  if (!out) return '';
   const sz = String(it.sizeMode || '').trim().toLowerCase();
   if (sz === 'match' || sz === 'max') out += ':' + sz;
   if (it.promptOnly) out += ':prompt';
@@ -744,9 +783,15 @@ export function getRefCandidatesForInput(el) {
   if (shotIdx >= 0) {
     const v = state.video || {};
     const sh = (v.shots || [])[shotIdx] || {};
-    let p = 0;
+    let p = 0, au = 0;
     const gRefs = Array.isArray(v.shotsGlobalRefs) ? v.shotsGlobalRefs : (Array.isArray(v.shotsRefs) ? v.shotsRefs : []);
-    gRefs.forEach(x => add(`<Picture ${++p}>`, `全局 · ${x?.name || '参考图'}`, x?.url || '', 'image'));
+    gRefs.forEach(x => {
+      if (x?.media_type === 'audio' || /\.(wav|mp3|m4a|flac|ogg|aac)$/i.test(x?.path || x?.name || '')) {
+        add(`<Audio ${++au}>`, `全局音色 · ${x?.name || '音频'}`, '', 'audio');
+      } else {
+        add(`<Picture ${++p}>`, `全局 · ${x?.name || '参考图'}`, x?.url || '', 'image');
+      }
+    });
     if (Array.isArray(sh.refs) && sh.refs.length) {
       sh.refs.forEach(x => add(`<Picture ${++p}>`, x?.name || '本镜参考图', x?.url || '', 'image'));
     } else {
@@ -1160,12 +1205,12 @@ export function renderRefmodModalExisting() {
   }
   box.innerHTML = rms.map(r => `
     <div class="rm-mgr-row">
-      <div style="min-width:0;display:flex;align-items:center;gap:7px;">
-        <span class="mono" style="font-weight:600;" data-i18n-skip>${esc(r.name)}</span>
-        <span class="badge b-blue">${esc(r.concept || 'latent')}</span>
-        <span class="sub mono">${r.size_mb}M${r.from_fallback ? ' · 只读' : ''}</span>
+      <div style="min-width:0;flex:1;display:flex;align-items:center;gap:7px;">
+        <span class="mono" style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;" title="${esc(r.name)}" data-i18n-skip>${esc(r.name)}</span>
+        <span class="badge b-blue" style="flex-shrink:0;">${esc(r.concept || 'latent')}</span>
+        <span class="sub mono" style="flex-shrink:0;">${r.size_mb}M${r.from_fallback ? ' · 只读' : ''}</span>
       </div>
-      ${r.from_fallback ? '<span class="sub">外部只读</span>' : `<button type="button" class="btn btn-sm" style="color:var(--red);" onclick="deleteRefmodByName('${esc(r.name)}')">删除文件</button>`}
+      ${r.from_fallback ? '<span class="sub" style="flex-shrink:0;">外部只读</span>' : `<button type="button" class="btn btn-sm" style="color:var(--red);flex-shrink:0;" onclick="deleteRefmodByName('${esc(r.name)}')">删除文件</button>`}
     </div>`).join('');
 }
 
@@ -1374,7 +1419,26 @@ export function buildSwapTemplateText({ style, target, role, subjectLead, resolv
   return `Replace ${target} in <Video 1> with ${role} from <Picture 1>${extraClause}, keeping the exact face, hairstyle, skin tone, and clothing from <Picture 1> consistent in every frame, repeating the same actions and timing, and keeping the ${others} from <Video 1>.${noteClause}`;
 }
 
+export async function unloadLocalLlmVram(btn = null) {
+  const orig = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = '释放中...'; }
+  const stEl = document.getElementById('cfgLlmStatus');
+  try {
+    const res = await callApiJson('/api/llm/unload-local', { method: 'POST', body: '{}' });
+    const msg = res?.message || '已发送释放显存指令';
+    if (stEl) { stEl.style.color = '#059669'; stEl.textContent = msg; }
+    toast(msg);
+  } catch (err) {
+    const msg = `释放失败：${err?.message || err}`;
+    if (stEl) { stEl.style.color = '#DC2626'; stEl.textContent = msg; }
+    toast(msg);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = orig; }
+  }
+}
+
 registerActions({
+  unloadLocalLlmVram,
   loadPromptBank,
   getPromptTextByKind,
   applyPromptEntry,
@@ -1403,6 +1467,7 @@ registerActions({
   attachRefReorderHandlers,
   _refChipOrdHtml,
   _dropDimPill,
+  _parseRefItemModifiers,
   _formatRefWithModifiers,
   setRefItemMod,
   toggleRefPromptOnly,

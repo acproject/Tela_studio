@@ -216,8 +216,11 @@ def _compute_streaming_budget(
     )
     min_gb = float(presets["min_custom_gb"])
     bmode = (vram_budget_mode or "recommended").strip().lower()
-    if bmode not in ("recommended", "low", "high", "custom"):
+    if bmode not in ("recommended", "low", "high", "custom", "unlimited"):
         bmode = "recommended"
+
+    if bmode == "unlimited":
+        return "", 0.0, False, "unlimited"
 
     # Explicit user custom GB safety line (always enforced!)
     if bmode == "custom" and float(vram_budget_custom_gb or 0.0) >= min_gb:
@@ -393,7 +396,13 @@ def evaluate_vram_and_window(
     need_commit_gb = (16 if is_text_4bit else 28) + (22 if is_int8_like else 13)
     commit_tight = bool(commit_avail_gb > 0 and commit_avail_gb < need_commit_gb)
 
-    mode_cn = {"low": "最低保守", "recommended": "推荐安全", "high": "最高激进", "custom": "手动自定义"}.get(resolved_bmode, "推荐安全")
+    mode_cn = {
+        "low": "最低保守",
+        "recommended": "推荐安全",
+        "high": "最高激进",
+        "custom": "手动自定义",
+        "unlimited": "不限制显存",
+    }.get(resolved_bmode, "推荐安全")
 
     if commit_tight:
         level = "err"
@@ -569,6 +578,9 @@ _GUARDED_CLI_FLAGS = {
     "--slg",
     "--refiner-residency",
     "--metadata",
+    "--spectral",
+    "--video-codec",
+    "--video-preset",
     "--from",
 }
 
@@ -758,6 +770,7 @@ _READINESS_CONFLICTS = {
     "vae_dec_fp16_requires_0522", "vae_dec_fp16_missing_weights",
     "text_w4a16_requires_0522", "text_int4_missing_prebuilt_0522",
     "attn_fp8_requires_ada",
+    "spectral_requires_0523", "liteca_requires_0524", "taomate_requires_0524",
 }
 
 
@@ -805,6 +818,7 @@ def _validate_l0_l2_l3_common(
     expert_override: bool,
     tela_caps: dict[str, Any] | None = None,
     scan: dict[str, Any] | None = None,
+    has_keyframes: bool = False,
 ) -> tuple[list[dict[str, Any]], str]:
     """Runs L0/L1/L2/L3 priority checks shared across Video, Swap, and Image."""
     conflicts: list[dict[str, Any]] = []
@@ -1102,14 +1116,14 @@ def _validate_l0_l2_l3_common(
             fix_label="自动匹配 FL2VA 底座",
             fix_patch={"checkpoint": "auto"},
         )
-    elif task_kind == "video" and submode == "multiref" and ckpt_role == "fl2va":
+    elif task_kind == "video" and submode == "multiref" and ckpt_role == "fl2va" and not has_keyframes:
         _add_conflict(
             conflicts,
             cid="multiref_submode_fl2va_ckpt",
             layer="L1",
-            severity="warn",
+            severity="info",
             hard=False,
-            message="当前处于「多参合拍」子模式，但主模型为 FL2VA 底座，建议改用 Ref2VA 底座以保持多图一致性。",
+            message="当前处于「多参合拍」子模式，所选为 FL2VA 底座；多图融合建议改用 Ref2VA 底座以保持一致性（如仅需首尾帧锚定可忽略）。",
             fix_label="自动匹配 Ref2VA 底座",
             fix_patch={"checkpoint": "auto"},
         )
@@ -1292,10 +1306,70 @@ def _validate_l0_l2_l3_common(
                 expert_override=expert_override,
             )
 
-    # L3: Pipeline / LoRA <-> Sampler / Knots / Shift / CFG / TeaCache
+    # L3: Pipeline / LoRA <-> Sampler / Knots / Shift / CFG / TeaCache / LiteCa
     samp_low = (sampler or "auto").strip().lower()
     sc_low = (step_cache or "off").strip().lower()
     is_omni = _infer_is_fasth3_omni(effective_ckpt)
+
+    if task_kind in ("video", "swap") and not is_remake and sc_low == "liteca":
+        if isinstance(tela_caps, dict) and "step_cache_liteca" in tela_caps:
+            liteca_ok = bool(tela_caps.get("step_cache_liteca"))
+        else:
+            liteca_ok = bool(compute_tela_capabilities(tela_version, probe_cli=True).get("step_cache_liteca"))
+        if not liteca_ok:
+            _add_conflict(
+                conflicts,
+                cid="liteca_requires_0524",
+                layer="L0",
+                severity="error",
+                hard=True,
+                message=f"LiteCa 加速缓存 (`--step-cache liteca`) 需 tela v0.5.24+（当前本机为 tela {tela_version or '未知'}）。",
+                fix_label="改用 TeaCache",
+                fix_patch={"step_cache": "tea"},
+            )
+        else:
+            resolved_sc_steps = (
+                knot_steps
+                if valid_knots
+                else (
+                    int(steps)
+                    if steps and int(steps) > 0
+                    else (
+                        4
+                        if (has_dwd or lora_fam in ("dwd", "anyflow2") or (lora_fam == "lightx2v" and "4step" in (effective_lora or "").lower()))
+                        else (
+                            6
+                            if lora_fam == "pika"
+                            else (
+                                8
+                                if lora_fam in ("lightx2v", "pika_8step") or is_omni
+                                else (
+                                    (4 if "4step" in (effective_ckpt or "").lower() else 8)
+                                    if _infer_is_baked_fast_ckpt(effective_ckpt)
+                                    else 25
+                                )
+                            )
+                        )
+                    )
+                )
+            )
+            if samp_low in VALID_SAMPLERS:
+                resolved_sc_samp = samp_low
+            elif has_dwd or lora_fam == "dwd":
+                resolved_sc_samp = "piflow"
+            elif lora_fam == "pika":
+                resolved_sc_samp = "lcm"
+            else:
+                resolved_sc_samp = "euler"
+            if resolved_sc_steps < 10 or resolved_sc_samp not in ("euler", "piflow", "res_multistep", "dpmpp_2m"):
+                _add_conflict(
+                    conflicts,
+                    cid="liteca_auto_bypass_warn",
+                    layer="L3",
+                    severity="warn",
+                    hard=False,
+                    message=f"LiteCa 步缓存仅在总步数 ≥ 10 且采样器为 euler/piflow/res_multistep/dpmpp_2m 时激活（当前约为 {resolved_sc_steps} 步 · {resolved_sc_samp}），引擎将自动旁路 (bypass)。",
+                )
 
     if samp_low not in ("", "auto", "lcm", "euler", "piflow"):
         if samp_low not in VALID_SAMPLERS:
@@ -1559,6 +1633,7 @@ def _build_chained_post_upscale_cmd(
     crf: int,
     pix_fmt: str,
     preview_val: str = "on",
+    video_codec_flags: list[str] | None = None,
 ) -> list[str]:
     """Builds Pass 2 standalone pixel upscaler command executed after Pass 1 latent upscaling."""
     tela_exe = app_attr("TELA_EXE", TELA_EXE)
@@ -1584,6 +1659,8 @@ def _build_chained_post_upscale_cmd(
     pf = (pix_fmt or "yuv420p").strip().lower()
     if pf in ("yuv420p", "yuv444p") and pf != "yuv420p":
         cmd += ["--pix-fmt", pf]
+    if video_codec_flags:
+        cmd += list(video_codec_flags)
     cmd += ["--preview", preview_val or "on", "-o", final_out_str]
     return cmd
 

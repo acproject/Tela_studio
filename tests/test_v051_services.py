@@ -737,7 +737,8 @@ class Issue53SwapRolesAndSnapMpTests(unittest.TestCase):
         self.assertEqual(len(polish_calls), 1)
         sys_txt = polish_calls[0]["messages"][0]["content"]
         self.assertIn("handheld or interactive prop/object details", sys_txt)
-        self.assertIn("background environment, set, and lighting reference", sys_txt)
+        self.assertIn("ENVIRONMENT / BACKGROUND REFERENCE ONLY", sys_txt)
+        self.assertIn("ZERO <Subject 2>", sys_txt)
         self.assertIn("Dramatic backlight through mist", sys_txt)
 
 

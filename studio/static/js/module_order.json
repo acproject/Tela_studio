@@ -10,5 +10,7 @@
   "js/workspaces/video-swap.js",
   "js/components/stage-gallery.js",
   "js/workspaces/preflight-queue.js",
+  "js/workspaces/preset-workshop.js",
+  "js/workspaces/beginner-wizard.js",
   "js/main.js"
 ]

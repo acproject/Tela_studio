@@ -32,6 +32,9 @@ from studio.core.context import (
     ROOT_DIR,
     STUDIO_VERSION,
     app_attr,
+    ensure_tela_library_path,
+    no_window_flags,
+    tela_working_dir,
 )
 from studio.core.hardware_doctor import inject_nvidia_cuda_paths
 
@@ -535,7 +538,16 @@ class TaskManager:
             raise RuntimeError("任务已取消")
         os_mod = app_attr("os", os)
         subproc_mod = app_attr("subprocess", subprocess)
-        work_cwd = cwd or app_attr("BIN_DIR", BIN_DIR)
+        cmd0_name = Path(cmd[0]).name.lower() if cmd else ""
+        if cwd is not None:
+            work_cwd = cwd
+        elif cmd0_name in ("tela", "tela.exe"):
+            work_cwd = app_attr("tela_working_dir", tela_working_dir)(
+                tela_exe=Path(cmd[0]),
+                bin_dir=app_attr("BIN_DIR", BIN_DIR),
+            )
+        else:
+            work_cwd = app_attr("BIN_DIR", BIN_DIR)
         cmd_display = " ".join(f'"{c}"' if (" " in c and not c.startswith('"')) else c for c in cmd)
         self.log(f"[CMD] {cmd_display}")
         if env:
@@ -545,6 +557,12 @@ class TaskManager:
 
         app_attr("inject_nvidia_cuda_paths", inject_nvidia_cuda_paths)()
         merged_env = dict(os_mod.environ)
+        if os_mod.name != "nt":
+            app_attr("ensure_tela_library_path", ensure_tela_library_path)(
+                tela_exe=Path(cmd[0]) if cmd0_name in ("tela", "tela.exe") else None,
+                env=merged_env,
+                os_name=os_mod.name,
+            )
         merged_env["PYTHONUNBUFFERED"] = "1"
         merged_env["PYTHONUTF8"] = "1"
         merged_env["PYTHONIOENCODING"] = "utf-8"
@@ -568,7 +586,7 @@ class TaskManager:
             exec_cmd, staged_files = stage_fn(cmd)
         else:
             exec_cmd, staged_files = list(cmd), []
-        creationflags = subproc_mod.CREATE_NO_WINDOW if os_mod.name == "nt" else 0
+        creationflags = app_attr("no_window_flags", no_window_flags)(subproc_mod, os_mod)
         try:
             if capture_tela_hud:
                 proc = subproc_mod.Popen(

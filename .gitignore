@@ -9,6 +9,7 @@
 python_embeded/
 venv/
 .venv/
+.deps/
 
 # 完整性签名私钥（仅作者本地持有，严禁提交或打包分发）
 .keys/

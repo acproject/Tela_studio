@@ -245,7 +245,9 @@ def scan(sources):
 
 def source_file(path):
     parts = path.split("/")
+    # Exclude self-contained experimental infinite canvas bundle; canvas_routes.py & #btnOpenCanvas remain audited.
     return (parts[0] == "studio" and not IGNORED_DIRS.intersection(parts)
+            and not path.startswith("studio/static/canvas/")
             and (path.endswith((".py", ".ps1")) or
                  (path.startswith("studio/static/") and path.endswith((".html", ".js", ".mjs", ".cjs")))))
 

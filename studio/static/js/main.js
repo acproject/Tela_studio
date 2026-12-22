@@ -54,6 +54,10 @@ import {
   loadRecipes,
   schedulePreview,
 } from './workspaces/preflight-queue.js';
+import { initPresetWorkshop } from './workspaces/preset-workshop.js';
+import { initBeginnerWizard } from './workspaces/beginner-wizard.js';
+
+globalThis.__telaState = state;
 
 export async function bootStudioApp() {
   if (globalThis._studioBootStarted) return;
@@ -99,6 +103,8 @@ export async function bootStudioApp() {
   await Promise.all([loadStatus(), loadRecipes(), loadPromptBank(), loadGallery()]);
   syncOfficialAndIntegrityUi(store.appStatus);
   restoreWorkspacePrefs();
+  initPresetWorkshop();
+  initBeginnerWizard();
   syncAllSearchSelects();
   store._workspacePrefsReady = true;
   schedulePreview(true);

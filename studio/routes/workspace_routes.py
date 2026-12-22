@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import shutil
 import subprocess
 import time
 from typing import Any
@@ -266,14 +267,35 @@ def api_save_recipe(req: SaveRecipeReq) -> dict[str, Any]:
     rid = req.id.strip() or f"custom_{int(time.time() * 1000)}"
     if any(b["id"] == rid for b in BUILTIN_RECIPES):
         rid = f"custom_{int(time.time() * 1000)}"
+    target_task = str(req.target_task or "video").strip().lower()
+    if target_task not in ("video", "image", "swap"):
+        target_task = "video"
+    try:
+        rec_vram = int(req.recommended_vram_gb or 12)
+    except (TypeError, ValueError):
+        rec_vram = 12
+    rec_vram = max(8, min(32, rec_vram))
+    scene_tags = [str(t).strip()[:24] for t in (req.scene_tags or []) if str(t).strip()][:8]
+    slots_payload = req.slots if isinstance(req.slots, dict) else {}
+    author = str(req.author or "").strip()[:36]
+    origin = str(req.origin or req.source or "custom").strip()[:24]
+    required_models = [str(m).strip()[:120] for m in (req.required_models or []) if str(m).strip()][:16]
     entry = {
         "id": rid,
         "name": name,
         "builtin": False,
         "badge": req.badge.strip() or "已保存配方",
         "source": req.source or "custom",
+        "author": author,
+        "origin": origin,
+        "required_models": required_models,
         "desc": req.desc.strip() or "用户自定义/工作流导入采样配方",
         "saved_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "schema_version": 2 if int(req.schema_version or 2) >= 2 else 1,
+        "target_task": target_task,
+        "recommended_vram_gb": rec_vram,
+        "scene_tags": scene_tags,
+        "slots": slots_payload,
         "params": req.params,
     }
     user_list = [r for r in user_list if r.get("id") != rid]
@@ -352,9 +374,18 @@ def api_gallery_delete(req: DeleteGalleryReq) -> dict[str, Any]:
 def api_open_folder() -> dict[str, Any]:
     os_mod = app_attr("os", os)
     sub_mod = app_attr("subprocess", subprocess)
+    shutil_mod = app_attr("shutil", shutil)
     out_dir = Path(app_attr("OUTPUT_DIR", OUTPUT_DIR))
+    out_dir.mkdir(parents=True, exist_ok=True)
     if os_mod.name == "nt":
         sub_mod.Popen(["explorer", str(out_dir)])
+    else:
+        opener = shutil_mod.which("xdg-open") or shutil_mod.which("open")
+        if opener:
+            try:
+                sub_mod.Popen([opener, str(out_dir)], start_new_session=True)
+            except Exception:
+                pass
     return {"ok": True, "path": str(out_dir)}
 
 

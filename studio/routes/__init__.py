@@ -3,6 +3,11 @@
 
 from __future__ import annotations
 
+from studio.routes.canvas_routes import (
+    choose_export_location,
+    export_assets,
+    router as canvas_router,
+)
 from studio.routes.generation_routes import (
     api_ai_write_prompt,
     api_analyze_media,
@@ -18,8 +23,10 @@ from studio.routes.generation_routes import (
     api_history_delete_many,
     api_history_delete_one,
     api_history_rerun,
+    api_llm_local_agents,
     api_llm_models,
     api_llm_test,
+    api_llm_unload_local,
     api_polish_prompt,
     api_queue_clear,
     api_queue_pause,
@@ -122,8 +129,10 @@ __all__ = [
     "api_integrity_verify",
     "api_list_prompts",
     "api_list_recipes",
+    "api_llm_local_agents",
     "api_llm_models",
     "api_llm_test",
+    "api_llm_unload_local",
     "api_logs_full",
     "api_logs_stream",
     "api_mcp_config",
@@ -164,6 +173,9 @@ __all__ = [
     "api_upload_file",
     "api_upscale_source",
     "api_video_detect_cuts",
+    "canvas_router",
+    "choose_export_location",
+    "export_assets",
     "favicon_ico",
     "generation_router",
     "index_page",

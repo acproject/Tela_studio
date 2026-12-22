@@ -50,6 +50,7 @@ class LatentUpscalerMixin(MigratedModel):
     latent_upscaler_denoise: float = 0.45
     latent_upscaler_scale: float = 2.0
     latent_upscaler_size: str = ""
+    latent_upscaler_steps: int = 0
 
 
 class ControlNetMixin(MigratedModel):
@@ -95,6 +96,7 @@ class CommonGenMixin(PostUpscalerMixin):
     slg: str = ""
     refiner_residency: str = "auto"  # auto | host
     metadata_mode: str = "embed"  # embed | sidecar | none
+    spectral: str = "off"  # off | on | speed | on:... | speed:...
     extra_args: str = ""
     expert_override: bool = False
 
@@ -114,7 +116,7 @@ class VideoSwapSharedMixin(CommonGenMixin, LatentUpscalerMixin, ControlNetMixin)
     spark_warmup: float | None = None
     spark_min_rows: int | None = None
     spark_reblock_reuse: str = "on"  # on | off
-    step_cache: str = "off"  # off | tea | taylor | reuse | reuse+tea
+    step_cache: str = "off"  # off | tea | taylor | reuse | reuse+tea | reuse+taylor | liteca
     step_cache_thresh: float | None = None
     window_mode: str = "auto"  # auto | off | manual
     window_frames: int = 141
@@ -189,7 +191,7 @@ class SettingsReq(MigratedModel):
     models_dir: str | None = None
     gpu_device: int | None = None
     vram_policy: str | None = None
-    vram_budget_mode: str | None = None  # recommended | low | high | custom
+    vram_budget_mode: str | None = None  # recommended | low | high | custom | unlimited
     vram_budget_custom_gb: float | None = None
     ram_budget_mode: str | None = None  # auto | custom
     ram_budget_custom_gb: float | None = None
@@ -198,14 +200,20 @@ class SettingsReq(MigratedModel):
     text_int4: bool | None = None
     preview_mode: str | None = None  # auto | taeh3_12 | taeh3_24 | linear | off
     gpu_limit: int | None = None  # 0=off | 10..100
+    video_codec: str | None = None  # libx264 | auto | h264_nvenc
+    video_preset: str | None = None  # "" | p1..p7 | ultrafast..placebo
     comfyui_fallback: bool | None = None
     extra_models_dirs: list[str] | None = None
     user_ui_mode: str | None = None
+    llm_provider: str | None = None
+    llm_local_agent: str | None = None
+    llm_local_agent_model: str | None = None
     llm_api_base: str | None = None
     llm_api_key: str | None = None
     clear_llm_key: bool = False
     llm_model: str | None = None
     llm_auto_analyze: bool | None = None
+    llm_auto_unload: bool | None = None
     auto_check_update: bool | None = None
     update_mirror: str | None = None
     model_download_source: str | None = None
@@ -235,12 +243,17 @@ class UpdateSkipReq(MigratedModel):
 
 
 class LlmTestReq(MigratedModel):
+    llm_provider: str = ""
+    llm_local_agent: str = ""
+    llm_local_agent_model: str = ""
     llm_api_base: str = ""
     llm_api_key: str = ""
     llm_model: str = ""
 
 
 class LlmModelsReq(MigratedModel):
+    llm_provider: str = ""
+    llm_local_agent: str = ""
     llm_api_base: str = ""
     llm_api_key: str = ""
 
@@ -317,7 +330,15 @@ class SaveRecipeReq(MigratedModel):
     desc: str = ""
     badge: str = "已保存配方"
     source: str = "custom"
-    params: dict[str, Any]
+    params: dict[str, Any] = Field(default_factory=dict)
+    schema_version: int = 2
+    target_task: str = "video"
+    recommended_vram_gb: int = 12
+    scene_tags: list[str] = Field(default_factory=list)
+    slots: dict[str, Any] = Field(default_factory=dict)
+    author: str = ""
+    origin: str = ""
+    required_models: list[str] = Field(default_factory=list)
 
 
 class PromptItemReq(MigratedModel):

@@ -23,6 +23,9 @@ from studio.core.context import (
     RECOMMENDED_TELA_VERSION,
     _read_text_utf8_or_gbk,
     app_attr,
+    ensure_tela_library_path,
+    no_window_flags,
+    tela_working_dir,
 )
 
 REQUIRED_CU12_DLLS = ("cudart64_12.dll", "cublas64_12.dll", "cublasLt64_12.dll")
@@ -500,17 +503,25 @@ def _probe_tela_doctor_json(
         env["TELA_MODELS"] = cli_models_dir
     if not comfyui_fallback:
         env["COMFYUI_MODELS"] = "off"
+    app_attr("ensure_tela_library_path", ensure_tela_library_path)(
+        tela_exe=tela_exe,
+        bin_dir=bin_dir,
+        env=env,
+        os_name=os_mod.name,
+    )
+    work_dir = app_attr("tela_working_dir", tela_working_dir)(tela_exe=tela_exe, bin_dir=bin_dir)
+    cflags = app_attr("no_window_flags", no_window_flags)(sub, os_mod)
     try:
         proc = sub.run(
             cmd,
-            cwd=str(bin_dir),
+            cwd=str(work_dir),
             env=env,
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
             timeout=12,
-            creationflags=getattr(sub, "CREATE_NO_WINDOW", 0) if os_mod.name == "nt" else 0,
+            creationflags=cflags,
         )
         raw_out = (proc.stdout or "").strip()
         full_raw = raw_out or (proc.stderr or "").strip()
@@ -705,8 +716,6 @@ def inspect_nvidia_driver(device: int | None = None) -> dict[str, Any]:
         "driver_warn": "",
         "message": "待检测",
     }
-    if os_mod.name != "nt":
-        return res
     if not app_attr("_find_nvidia_smi", _find_nvidia_smi)():
         res["driver_ok"] = False
         res["message"] = "未检测到 NVIDIA 显卡驱动（请先安装 NVIDIA 官方驱动 572+）"
@@ -781,6 +790,27 @@ def get_host_memory_info() -> dict[str, float]:
             pass
     else:
         try:
+            meminfo_path = Path("/proc/meminfo")
+            if meminfo_path.is_file():
+                kv: dict[str, int] = {}
+                for raw_ln in meminfo_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    if ":" not in raw_ln:
+                        continue
+                    key, val_part = raw_ln.split(":", 1)
+                    digits = "".join(ch for ch in val_part.strip().split(" ", 1)[0] if ch.isdigit())
+                    if digits:
+                        kv[key.strip()] = int(digits)
+                tot_kb = kv.get("MemTotal", 0)
+                if tot_kb > 0:
+                    avail_kb = kv.get("MemAvailable", kv.get("MemFree", 0))
+                    swap_tot_kb = kv.get("SwapTotal", 0)
+                    swap_free_kb = kv.get("SwapFree", 0)
+                    info["ram_total_gb"] = round(tot_kb / (1024**2), 1)
+                    info["ram_avail_gb"] = round(avail_kb / (1024**2), 1)
+                    info["pagefile_gb"] = round(swap_tot_kb / (1024**2), 1)
+                    info["commit_total_gb"] = round((tot_kb + swap_tot_kb) / (1024**2), 1)
+                    info["commit_avail_gb"] = round((avail_kb + swap_free_kb) / (1024**2), 1)
+                    return info
             pages = os_mod.sysconf("SC_PHYS_PAGES")
             page_size = os_mod.sysconf("SC_PAGE_SIZE")
             total = round((pages * page_size) / (1024**3), 1)
@@ -870,10 +900,12 @@ def resolve_effective_vram_budget_gb(
     vram_total_gb: float,
     vram_policy: str,
     explicit_budget: str = "",
+    *,
+    skip_auto_cap: bool = False,
 ) -> float:
     """Returns the effective --vram-budget GiB passed to tela.exe (0.0 when uncapped)."""
     flags = app_attr("compute_vram_budget_flags", compute_vram_budget_flags)(
-        vram_total_gb, vram_policy, explicit_budget
+        vram_total_gb, vram_policy, explicit_budget, skip_auto_cap=skip_auto_cap
     )
     parse_fn = app_attr("_parse_vram_budget_gb", _parse_vram_budget_gb)
     for idx, tok in enumerate(flags):
@@ -912,8 +944,8 @@ def list_windows_drives() -> list[dict[str, Any]]:
     if os_mod.name == "nt":
         for letter in "CDEFGHIJ":
             root = Path(f"{letter}:\\")
-            if root.exists():
-                try:
+            try:
+                if root.exists():
                     usage = shutil_mod.disk_usage(str(root))
                     drives.append({
                         "drive": f"{letter}:",
@@ -921,16 +953,24 @@ def list_windows_drives() -> list[dict[str, Any]]:
                         "free_gb": round(usage.free / (1024**3), 1),
                         "total_gb": round(usage.total / (1024**3), 1),
                     })
-                except OSError:
-                    pass
+            except OSError:
+                pass
     else:
-        usage = shutil_mod.disk_usage(str(root_dir))
-        drives.append({
-            "drive": "/",
-            "default_dir": str(root_dir / "models"),
-            "free_gb": round(usage.free / (1024**3), 1),
-            "total_gb": round(usage.total / (1024**3), 1),
-        })
+        target_path = root_dir if root_dir.exists() else Path("/")
+        try:
+            usage = shutil_mod.disk_usage(str(target_path))
+        except OSError:
+            try:
+                usage = shutil_mod.disk_usage("/")
+            except OSError:
+                usage = None
+        if usage is not None:
+            drives.append({
+                "drive": "/",
+                "default_dir": str(root_dir / "models"),
+                "free_gb": round(usage.free / (1024**3), 1),
+                "total_gb": round(usage.total / (1024**3), 1),
+            })
     return drives
 
 
@@ -941,17 +981,25 @@ def get_tela_version() -> str:
     os_mod = app_attr("os", os)
     if not tela_exe.is_file():
         return ""
-    try:
-        proc = sub.run(
-            [str(tela_exe), "--version"],
-            cwd=str(bin_dir),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=5,
-            creationflags=getattr(sub, "CREATE_NO_WINDOW", 0) if os_mod.name == "nt" else 0,
+    work_dir = app_attr("tela_working_dir", tela_working_dir)(tela_exe=tela_exe, bin_dir=bin_dir)
+    cflags = app_attr("no_window_flags", no_window_flags)(sub, os_mod)
+    run_kw: dict[str, Any] = {
+        "cwd": str(work_dir),
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "timeout": 5,
+        "creationflags": cflags,
+    }
+    if os_mod.name != "nt":
+        run_env = dict(os_mod.environ)
+        app_attr("ensure_tela_library_path", ensure_tela_library_path)(
+            tela_exe=tela_exe, bin_dir=bin_dir, env=run_env, os_name=os_mod.name
         )
+        run_kw["env"] = run_env
+    try:
+        proc = sub.run([str(tela_exe), "--version"], **run_kw)
         out = (proc.stdout or proc.stderr or "").strip()
         m = re.search(r"tela\s+([0-9]+\.[0-9]+\.[0-9]+[^\s]*)", out, re.I)
         return m.group(1) if m else out[:40]
@@ -1015,6 +1063,11 @@ def _probe_tela_cli_capabilities() -> dict[str, bool]:
         "text_w4a16": False,
         "preview_taeh3": False,
         "quantize_v2_mixed": False,
+        "spectral": False,
+        "spectral_speed": False,
+        "step_cache_liteca": False,
+        "taomate_refvsr": False,
+        "video_codec_nvenc": False,
     }
     tela_exe = app_attr("TELA_EXE", DEFAULT_CONTEXT.TELA_EXE)
     bin_dir = app_attr("BIN_DIR", DEFAULT_CONTEXT.BIN_DIR)
@@ -1036,33 +1089,32 @@ def _probe_tela_cli_capabilities() -> dict[str, bool]:
     app_attr("inject_nvidia_cuda_paths", inject_nvidia_cuda_paths)()
     sub = app_attr("subprocess", subprocess)
     os_mod = app_attr("os", os)
-    try:
-        proc = sub.run(
-            [str(tela_exe), "render", "--help"],
-            cwd=str(bin_dir),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=5,
-            creationflags=getattr(sub, "CREATE_NO_WINDOW", 0) if os_mod.name == "nt" else 0,
+    work_dir = app_attr("tela_working_dir", tela_working_dir)(tela_exe=tela_exe, bin_dir=bin_dir)
+    cflags = app_attr("no_window_flags", no_window_flags)(sub, os_mod)
+    base_kw: dict[str, Any] = {
+        "cwd": str(work_dir),
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "timeout": 5,
+        "creationflags": cflags,
+    }
+    if os_mod.name != "nt":
+        run_env = dict(os_mod.environ)
+        app_attr("ensure_tela_library_path", ensure_tela_library_path)(
+            tela_exe=tela_exe, bin_dir=bin_dir, env=run_env, os_name=os_mod.name
         )
+        base_kw["env"] = run_env
+    try:
+        proc = sub.run([str(tela_exe), "render", "--help"], **base_kw)
         help_txt = ((proc.stdout or "") + "\n" + (proc.stderr or "")).lower()
     except Exception:
         return defaults
     q_help_txt = ""
     if "--keep-int8-blocks" not in help_txt and "--av-lambda" not in help_txt:
         try:
-            q_proc = sub.run(
-                [str(tela_exe), "quantize", "--help"],
-                cwd=str(bin_dir),
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=5,
-                creationflags=getattr(sub, "CREATE_NO_WINDOW", 0) if os_mod.name == "nt" else 0,
-            )
+            q_proc = sub.run([str(tela_exe), "quantize", "--help"], **base_kw)
             q_help_txt = ((q_proc.stdout or "") + "\n" + (q_proc.stderr or "")).lower()
         except Exception:
             q_help_txt = ""
@@ -1098,6 +1150,11 @@ def _probe_tela_cli_capabilities() -> dict[str, bool]:
             or "--keep-int8-blocks" in q_help_txt
             or "--av-lambda" in q_help_txt
         ),
+        "spectral": "--spectral" in help_txt,
+        "spectral_speed": "--spectral" in help_txt and "speed" in help_txt,
+        "step_cache_liteca": "liteca" in help_txt,
+        "taomate_refvsr": "taomate" in help_txt,
+        "video_codec_nvenc": "--video-codec" in help_txt,
     }
     with caps_lock:
         caps_cache["sig"] = sig
@@ -1140,12 +1197,19 @@ def compute_tela_capabilities(ver: str, *, probe_cli: bool = False) -> dict[str,
         "text_w4a16": False,
         "preview_taeh3": False,
         "quantize_v2_mixed": False,
+        "spectral": False,
+        "spectral_speed": False,
+        "step_cache_liteca": False,
+        "taomate_refvsr": False,
+        "video_codec_nvenc": False,
     }
-    # Semver >= 0.5.19 / >= 0.5.20 / >= 0.5.21 / >= 0.5.22 implies upstream release features (unless explicit binary probe says otherwise)
+    # Semver >= 0.5.19 / >= 0.5.20 / >= 0.5.21 / >= 0.5.22 / >= 0.5.23 / >= 0.5.24 implies upstream release features (unless explicit binary probe says otherwise)
     ver_0519 = parsed is None or parsed >= (0, 5, 19) or ("dev" in (ver or "").lower() and parsed >= (0, 5, 18))
     ver_0520 = parsed is None or parsed >= (0, 5, 20) or ("dev" in (ver or "").lower() and parsed >= (0, 5, 19))
     ver_0521 = parsed is None or parsed >= (0, 5, 21) or ("dev" in (ver or "").lower() and parsed >= (0, 5, 20))
     ver_0522 = parsed is None or parsed >= (0, 5, 22) or ("dev" in (ver or "").lower() and parsed >= (0, 5, 21))
+    ver_0523 = bool(ver_at_least(ver, (0, 5, 23)))
+    ver_0524 = bool(ver_at_least(ver, (0, 5, 24)))
     return {
         "ref_cache": ver_at_least(ver, (0, 4, 9)),
         "attn_fp4": ver_at_least(ver, (0, 4, 11)),
@@ -1199,6 +1263,11 @@ def compute_tela_capabilities(ver: str, *, probe_cli: bool = False) -> dict[str,
         "text_w4a16": bool(cli_caps.get("text_w4a16") or ver_0522),
         "preview_taeh3": bool(cli_caps.get("preview_taeh3") or ver_0522),
         "quantize_v2_mixed": bool(cli_caps.get("quantize_v2_mixed") or ver_0522),
+        "spectral": bool(cli_caps.get("spectral") or ver_0523),
+        "spectral_speed": bool(cli_caps.get("spectral_speed") or ver_0524),
+        "step_cache_liteca": bool(cli_caps.get("step_cache_liteca") or ver_0524),
+        "taomate_refvsr": bool(cli_caps.get("taomate_refvsr") or ver_0524),
+        "video_codec_nvenc": bool(cli_caps.get("video_codec_nvenc") or ver_0524),
         "recommended_version": rec_ver,
         "best_version": best_ver,
         "needs_upgrade": parsed is not None and parsed < rec,

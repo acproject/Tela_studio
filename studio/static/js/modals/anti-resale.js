@@ -13,7 +13,7 @@ export const OFFICIAL_BILIBILI_URL = 'https://space.bilibili.com/89585027';
 export const OFFICIAL_XHS_URL = 'https://xhslink.com/o/1JMscTuyXQg';
 export const OFFICIAL_X_URL = 'https://x.com/Shawllpan';
 export const OFFICIAL_BOOT_ACK_KEY = 'tela.official_ack_boot';
-export const DEFAULT_AUTHOR_AVATAR_URL = '/static/assets/author_avatar.png?v=0.5.3';
+export const DEFAULT_AUTHOR_AVATAR_URL = '/static/assets/author_avatar.png?v=0.5.5';
 
 function _getI18n() {
   return typeof I18n !== 'undefined' ? I18n : globalThis.I18n;

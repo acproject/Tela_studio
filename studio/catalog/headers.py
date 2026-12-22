@@ -122,6 +122,19 @@ def inspect_h3_lora_header(file_path: Path) -> dict[str, Any]:
         res["valid_tela_lora"] = True
         return res
 
+    # Detect TaoMate-RefVSR Ref2VA adapter (taomate_refvsr_adapter.safetensors / adapter.safetensors)
+    is_taomate = "taomate" in rel_low or "refvsr" in rel_low or name_low == "adapter.safetensors"
+    if is_taomate and not any(kw in name_low for kw in NON_H3_MODEL_KEYWORDS):
+        sample_keys = keys[:80]
+        if not any(
+            ("double_blocks." in k or "single_blocks." in k or "down_blocks." in k or "up_blocks." in k or "input_blocks." in k or "lora_te" in k)
+            for k in sample_keys
+        ):
+            res["is_h3_family"] = True
+            res["role"] = "ref2va"
+            res["valid_tela_lora"] = True
+            return res
+
     if is_non_h3_safetensors(name_low, keys):
         return res
     res["is_h3_family"] = True
@@ -380,7 +393,7 @@ def inspect_upscaler_vae_header(file_path: Path) -> dict[str, Any]:
 
 
 def inspect_latent_upscaler_header(file_path: Path) -> dict[str, Any]:
-    """Inspects a latent_upscale_models/*.safetensors file for 3D-Conv H3 Latent Upscaler compatibility."""
+    """Inspects a latent_upscale_models/*.safetensors file for 3D-Conv H3 or TaoMate-RefVSR Latent Upscaler compatibility."""
     res: dict[str, Any] = {
         "valid": False,
         "is_latent_upscaler": False,
@@ -388,11 +401,44 @@ def inspect_latent_upscaler_header(file_path: Path) -> dict[str, Any]:
         "precision": "other",
         "reason": "",
     }
+    name_low = file_path.name.lower()
+    rel_low = f"{file_path.parent.name.lower()}/{name_low}"
+    is_refvsr = (
+        "taomate" in rel_low
+        or "refvsr" in rel_low
+        or name_low == "upsampler.safetensors"
+    )
     header, err = _read_safetensors_header(file_path)
     if header is None:
-        if "upscal" in file_path.name.lower():
+        if "upscal" in name_low or is_refvsr or "upsampler" in name_low:
             res["is_latent_upscaler"] = True
             res["reason"] = err
+        return res
+
+    if is_refvsr:
+        keys = [k for k in header.keys() if k != "__metadata__"]
+        if not keys:
+            res["is_latent_upscaler"] = True
+            res["reason"] = "TaoMate-RefVSR 潜空间放大器权重为空"
+            return res
+        res["is_latent_upscaler"] = True
+        first_meta = header.get(keys[0]) if isinstance(header.get(keys[0]), dict) else {}
+        dt_raw = str((first_meta or {}).get("dtype") or "").upper()
+        for cand_k in keys[:20]:
+            meta = header.get(cand_k)
+            if isinstance(meta, dict) and meta.get("dtype"):
+                dt_cand = str(meta.get("dtype") or "").upper()
+                if dt_cand in ("BF16", "F16", "F32"):
+                    dt_raw = dt_cand
+                    break
+        res["precision"] = (
+            "bf16" if dt_raw == "BF16" else ("fp16" if dt_raw == "F16" else ("fp32" if dt_raw == "F32" else "other"))
+        )
+        ci = header.get("conv_in.weight") or {}
+        cshape = ci.get("shape") or []
+        if isinstance(cshape, list) and cshape and isinstance(cshape[0], int):
+            res["channels"] = int(cshape[0])
+        res["valid"] = True
         return res
 
     if "conv_in.weight" in header and "embed.0.weight" in header:

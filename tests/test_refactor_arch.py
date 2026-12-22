@@ -507,11 +507,13 @@ class Phase4FrontendArchitectureTests(unittest.TestCase):
             "js/workspaces/video-swap.js",
             "js/components/stage-gallery.js",
             "js/workspaces/preflight-queue.js",
+            "js/workspaces/preset-workshop.js",
+            "js/workspaces/beginner-wizard.js",
             "js/main.js",
         ]
         order = json.loads((js_root / "module_order.json").read_text(encoding="utf-8"))
         self.assertEqual(order, expected_order)
-        self.assertEqual(len(order), 12)
+        self.assertEqual(len(order), 14)
 
         disk_js = sorted(
             fp.relative_to(static_root).as_posix()

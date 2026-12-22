@@ -6,6 +6,125 @@ All notable changes to **Tela Studio** are documented in this file.
 
 ---
 
+## v0.5.7 (2026-12-20)
+
+### Experimental Preset Center & Guided Beginner Mode Redesign
+- **Experimental Full-Screen Preset Center (`⚡ 配置中心 [实验]`)**:
+  - Added a dedicated dual-column color-coded Preset Center (purple **My Presets** vs sky-blue 3×3 **Official Presets**) with 5-slot pipeline editing, live GPU VRAM & model readiness diagnostics, universal `.tela-preset.json` / `.tela-presets-bundle.json` / ComfyUI workflow import, and direct **1-click single & bundle export** buttons across cards, list toolbar, and editor topbar.
+  - Exposed low-level **Spark Sparse Attention (`--spark off|auto|on`)**, **Attention Precision (`--quant attn=fp8|int8|fp4`)**, **Spark Reblock Reuse**, **VAE Decode Precision (`int8|int8:bf16|fp16|int4`)**, **Spark Tau / Warmup / Min Rows**, and **DnA Ref Cache** controls in Slot 2 and wired them cleanly into both Beginner and Pro payloads.
+- **Guided Beginner Mode & Result Lightbox**:
+  - Replaced the crowded Beginner form with a step-by-step left-rail wizard, per-task `localStorage` persistence (preset, step variant, plugins, aspect, resolution, duration), plain-language resolution & live output-size preview pills, true `FL2VA` tail-frame continuation with an attached-media context bar, fixed Lightbox `Reuse Params` (`it.meta.params`), and image-to-video / image-to-swap quick handoffs.
+
+### Local AI Agents & Local LLM VRAM Release
+- **Zero-Config Local AI Agent Discovery**:
+  - Widened the Settings modal to `860px` and added automatic local AI discovery & chat adapters for **Antigravity (`agy`)**, **ZCode**, **WorkBuddy/CodeBuddy**, **DeepSeek Harness**, **Gemini CLI**, **Qwen Code**, **Claude Code**, **Codex**, **Ollama**, and **LM Studio**, plus 8 one-click manual API provider presets.
+- **Local LLM VRAM Auto-Unload & One-Click Release ([Issue #92](https://github.com/panxxpan/Tela-H3-Studio/issues/92), thanks [@244972866](https://github.com/244972866))**:
+  - Added `POST /api/llm/unload-local`, a Settings toggle (`llm_auto_unload`) to automatically unload local **LM Studio** / **Ollama** models right after AI prompt/vision calls, and quick `🧹 Free VRAM` buttons beside AI prompt controls.
+
+### Long-Video RelayVSR Stability & Stage-1 Protection
+- **Preserve Completed Stage-1 Output on Chained Upscale Failure ([Issue #94](https://github.com/panxxpan/Tela-H3-Studio/issues/94), thanks [@jakeuj](https://github.com/jakeuj))**:
+  - Updated `_execute_planned_tela_cmds` so that when Stage 1 finishes successfully and Stage 2 chained pixel upscaling fails, the finished Stage 1 intermediate video is moved to `*_stage1_saved.mp4` and reported in logs/errors instead of deleted.
+- **RelayVSR Long-Video Automatic Chunking & Lossless Concat ([Issue #95](https://github.com/panxxpan/Tela-H3-Studio/issues/95), thanks [@Ehustein](https://github.com/Ehustein))**:
+  - Added `_run_tela_cmd_with_relayvsr_chunking`: videos longer than `45s` processed by RelayVSR (standalone or chained Stage 2) are automatically segmented into `30s` chunks, upscaled sequentially, and losslessly concatenated with original audio preserved.
+
+### Infinite Canvas v1.0.11 & Community PRs
+- **Infinite Canvas Upgraded to `v1.0.11` & Multi-Mirror Startup Patch Recovery ([PR #90](https://github.com/panxxpan/Tela-H3-Studio/pull/90), thanks [@Alice414](https://github.com/Alice414))**:
+  - Pulled SHA-256 verified Infinite Canvas `v1.0.11` from `Alice414/tela-infinite-canvas` and preserved Studio `v0.5.6`'s `resumeRunningNodes()` (Issue #87) and `flex-shrink` scroll hardening (Issue #88).
+  - Merged PR #90 background startup patch check and `raw GitHub → jsDelivr → statically` mirror fallback, hardened with HTTPS domain allowlist validation on manifest mirror URLs.
+- **Ref Modifier Replay & Secondary/Extra LoRA Stage Params ([PR #91](https://github.com/panxxpan/Tela-H3-Studio/pull/91), thanks [@pokedo0](https://github.com/pokedo0))**:
+  - Merged PR #91 fixing `:match` / `:max` / `:prompt` suffix parsing on workspace replay & backend validation, and displaying secondary/extra LoRAs in the Stage Generation Parameters fold.
+
+---
+
+## v0.5.6 (2026-12-19)
+
+### UI Flex-Shrink Scroll Audit & Searchable LoRA Dropdown Fixes
+- **LoRA Dropdown Multi-Item Clipping Fix ([Issue #88](https://github.com/panxxpan/Tela-H3-Studio/issues/88), thanks [@244972866](https://github.com/244972866))**:
+  - Fixed vertical crushing / garbled appearance of `.ss-opt` rows when 11+ LoRAs exceed `.ss-list`'s `320px` scroll height by adding `flex: 0 0 auto; flex-shrink: 0;` and `min-height: 32px`.
+  - Added bottom-of-viewport upward flipping (`.ss-menu.ss-align-top`), dynamic horizontal/vertical max-dimension clamping, internal `list.scrollTop` navigation without outer page jumps, flush `37px` button alignment with adjacent inputs, and `MutationObserver` `characterData` + `label` mirroring for instant `EN` / `zh-TW` switching.
+  - Defined missing `--blue-bg` and `--mono` CSS variables in `base-layout.css`, restoring Light Mode selected-option highlighting, drag-over backgrounds, and monospace metadata pills.
+- **Full-Codebase Scrollable Flex-Column Hardening**:
+  - Added `flex-shrink: 0` / `min-height: 0` guards across 10 additional scrollable vertical flex containers in `components.css` (`.ph-body`, `.stage-card`), `modals-workspaces.css` (`.modal-h`, `.modal-f`, `.modal-b`, `.cfg-pane`, `.td-head`, `.td-body`, `#tdQueueList`, `#tdHistoryList`), and `tela-canvas.css` (non-video `.tc-node-body`, `.tc-node-top`, `.tc-node-scroll`, `.tc-script-table` / `.tc-shot`, `.tc-ref-list` / `.tc-ref-item`, `.tc-asset-grid`), plus RefMod row filename ellipsis and `@` popover empty-state wrapping.
+
+### Storyboard Global Audio References & Session Reconnect Recovery
+- **Storyboard Global Audio Voice-Consistency References ([Issue #85](https://github.com/panxxpan/Tela-H3-Studio/issues/85), thanks [@jerryYuX](https://github.com/jerryYuX))**:
+  - Added `+ Add Global Audio` (`+ 添加全局音色`) and drag-and-drop audio upload support in Storyboard Global References (Beginner & Pro), displaying `<Audio 1..N>` chips, offering `<Audio N>` in per-shot `@` autocomplete, and automatically selecting `Ref2VA` checkpoints when global audio refs are present.
+- **Single-Instance Backend Reconnect & Infinite Canvas Running-Node Recovery ([Issue #87](https://github.com/panxxpan/Tela-H3-Studio/issues/87), thanks [@lshilin447-art](https://github.com/lshilin447-art))**:
+  - Updated `run_tela.py` to probe `17860..17889` for an already-running Tela Studio instance (`/api/integrity/status` schema check) and re-open the workbench window directly to that live port instead of spawning a blank duplicate server on `17861`.
+  - Added `resumeRunningNodes()` in Infinite Canvas (`openCanvas()`) to automatically reconcile persisted `running` / `queued` nodes against `/api/queue` and `/api/history` and resume live polling.
+
+### Engine Compatibility Sync
+- **Best Compatible Engine -> `sfumato-ai/tela v0.5.25`**:
+  - Updated `BEST_TELA_VERSION` to `"0.5.25"` (tracking `cu134`/`cu128` builds, Spark + Spectral chunked audio fix, runtime hot-path fixes, and read-only HuggingFace Hub cache fallback).
+
+---
+
+## v0.5.5 (2026-12-18)
+
+### Windows Long-Prompt `WinError 206` Guard & Sidecar Handling
+- **Automatic `--metadata sidecar` Switch ([Issue #80](https://github.com/panxxpan/Tela-H3-Studio/issues/80), thanks [@mytoop](https://github.com/mytoop))**:
+  - Automatically switches `--metadata embed` to standalone `.json` (`--metadata sidecar`) on Windows when long prompts or storyboard scripts risk overflowing FFmpeg's command-line limit (`WinError 206`) during final MP4 muxing, with clean staged/temp `.json` sidecar handling and localized preflight notice.
+
+### Experimental Infinite Canvas Enhancements & Fixes
+- **Light-Theme Dark Controls & AI Prompt Expansion State ([PR #79](https://github.com/panxxpan/Tela-H3-Studio/pull/79), [PR #81](https://github.com/panxxpan/Tela-H3-Studio/pull/81), thanks [@Alice414](https://github.com/Alice414))**:
+  - Fixed Infinite Canvas dark form control colors being overridden when the main workbench uses Light Theme.
+  - Exposed `globalThis.__telaState` so Infinite Canvas AI prompt expansion reads active workspace state reliably.
+- **Author Attribution Badge & Non-Commercial Notice ([PR #83](https://github.com/panxxpan/Tela-H3-Studio/pull/83), thanks [@Alice414](https://github.com/Alice414))**:
+  - Added the Infinite Canvas author attribution badge and non-commercial notice (`Tela无限画布由抖音@筑梦空间 开发，禁止商用或倒卖！`).
+- **Experimental Infinite Canvas Patch Checker, Verified Updater & One-Click Rollback ([PR #84](https://github.com/panxxpan/Tela-H3-Studio/pull/84), thanks [@Alice414](https://github.com/Alice414))**:
+  - Added an experimental Infinite Canvas independent patch checker, SHA-256 verified updater, automatic backup, and one-click rollback — hardened in Studio to write strictly under `studio/static/canvas/` (skipping core `studio/static/js/modals/` files, enforcing an official GitHub HTTPS host allowlist, and using dynamic asset cache-busting stamps).
+
+### Stage Privacy Collapse, Searchable LoRA Dropdowns & Doc Sync
+- **Persistent Collapse & Viewport-Clamped Wide LoRA Dropdowns ([Issue #77](https://github.com/panxxpan/Tela-H3-Studio/issues/77), thanks [@244972866](https://github.com/244972866))**:
+  - Added persistent collapse/expand toggles for Stage Preview and Recent Gallery (remembered across launches for privacy).
+  - Upgraded searchable LoRA dropdowns to wide single-line layout with viewport-clamped floating menu positioning.
+- **README Button Label Sync ([Issue #78](https://github.com/panxxpan/Tela-H3-Studio/issues/78), thanks [@omnipotence0101](https://github.com/omnipotence0101))**:
+  - Fixed stale multi-LoRA button wording in `README.zh-CN.md` (`「+ 追加更多 LoRA」` -> `「+ 添加 LoRA」`).
+
+---
+
+## v0.5.4 (2026-12-18)
+
+### Full `sfumato-ai/tela v0.5.23–0.5.24` Engine Adaptation (`BEST_TELA_VERSION = "0.5.24"`)
+- **Spectral Trajectory Cache (`--spectral off|on|speed`) & LiteCa Step Cache (`--step-cache liteca`)**:
+  - Added Spectral trajectory prediction cache (`--spectral off|on|speed`, with automatic `speed` downgrade on `v0.5.23` and L2/L3 sampler and upstream-feature mutex guards).
+  - Added LiteCa step cache (`--step-cache liteca` on `v0.5.24+`, with automatic bypass diagnostics when steps < 10 or using an incompatible sampler).
+- **Windows `codec_gazer` Dynamic Unlock, `TaoMate-RefVSR` 2K Upscaling & Optional NVENC Encoding**:
+  - Probed `tela doctor --json` (`media.codec_gazer`) to dynamically unlock built-in Windows `codec_gazer` analysis instead of unconditionally blocking it.
+  - Added native **TaoMate-RefVSR** 2K latent upscaler catalog entry (`taomate_refvsr_upsampler.safetensors`) and companion Ref2VA Adapter LoRA (`taomate_refvsr_adapter.safetensors`) with 1–2 `--latent-upscaler-steps` controls and L0/L1/L3 adapter checks.
+  - Added optional NVENC hardware video encoding (`--video-codec libx264|auto|h264_nvenc` and `--video-preset`) in Settings for `tela v0.5.24+`.
+
+### Linux Support (Public Beta) ([PR #9](https://github.com/panxxpan/Tela-H3-Studio/pull/9), thanks [@helloHub1212](https://github.com/helloHub1212))
+- **Cross-Platform Launcher, Discovery & Unified Single Release Archive**:
+  - Added `启动Tela创作中台.sh` and `studio/bootstrap.sh` with automatic Python 3.9+ detection, dependency installation into `.deps/` or `.venv/`, and POSIX `tela` binary/library discovery (`bin/tela`, `tela-linux-x86_64-*`, `PATH`, `TELA_ROOT` / `TELA_EXE`, and automatic `LD_LIBRARY_PATH` setup).
+  - Added `/proc/meminfo` available-memory telemetry, `zenity`/`kdialog`/`yad` native folder/file dialogs, `xdg-open` folder opening, POSIX `no_window_flags` subprocess handling, and system package manager FFmpeg guidance.
+  - Updated `tools/build_release.py` and `studio/core/integrity_guard.py` so a single unified Windows + Linux release zip ships with `0o100755` executable bits on `.sh` launchers and full RSA-2048/SHA-256 integrity coverage.
+
+### Experimental Infinite Canvas (Beta) ([PR #69](https://github.com/panxxpan/Tela-H3-Studio/pull/69), thanks [@Alice414](https://github.com/Alice414))
+- **Lazy-Loaded Isolated Workspace & Security-Hardened Media Export (`studio/static/canvas/*`, `studio/routes/canvas_routes.py`, `docs/infinite-canvas.md`)**:
+  - Added a lazy-loaded `∞ 无限画布 [实验]` (`∞ Infinite Canvas [Beta]`) entry in the top-right bar with a Beta notice banner and zero impact on main-stage initial load.
+  - Added `/canvas/choose-export-location` and `/canvas/export-assets` routes restricted strictly to validated media file extensions inside `OUTPUT_DIR` / `UPLOAD_DIR`.
+
+### Main Stage & Gallery Polish ([PR #73](https://github.com/panxxpan/Tela-H3-Studio/pull/73), thanks [@pokedo0](https://github.com/pokedo0))
+- **Collapsible Stage Prompt, Compact Parameter Grid & SVG Star Badge**:
+  - Added a collapsible top prompt bar on the stage with persistent collapse state.
+  - Redesigned the stage parameter details into a compact 2-tier grid with `<wbr>` wrapping and localized elapsed-time formatting.
+  - Upgraded gallery card starring to a `19x19` circular SVG star button alongside a star count badge.
+
+### Community Fixes & Enhancements
+- **Multi-Reference FL2VA Base & Optional First/Last Frame Anchors ([Issue #66](https://github.com/panxxpan/Tela-H3-Studio/issues/66), thanks [@Weller2018](https://github.com/Weller2018))**:
+  - Allowed selecting FL2VA checkpoints in Multi-Reference mode with an optional collapsible First/Last Frame anchor section and informational consistency guidance.
+- **Swap Background Reference Anti-`<Subject 2>` Isolation ([Issue #70](https://github.com/panxxpan/Tela-H3-Studio/issues/70), thanks [@yangbiaoliu](https://github.com/yangbiaoliu))**:
+  - Isolated `bg` role images in Swap AI watch-prompt and polish pipelines so background references never spawn a spurious `<Subject 2>` character.
+- **Unlimited VRAM Budget Tier ([Issue #71](https://github.com/panxxpan/Tela-H3-Studio/issues/71), thanks [@EclosionY](https://github.com/EclosionY))**:
+  - Added an **Unlimited** (`不限制显存`) VRAM budget tier in Settings to omit `--vram-budget` and skip automatic VRAM capping when desired.
+- **Swap AI Watch-Prompt Even Scaling & Diagnostics ([Issue #72](https://github.com/panxxpan/Tela-H3-Studio/issues/72), thanks [@kevinegf](https://github.com/kevinegf))**:
+  - Forced even `352x198` grid cell sizing with `force_divisible_by=2` and surfaced FFmpeg `stderr` diagnostics on frame-extraction failures.
+- **FFmpeg `-filter_complex_script` Temp File Dispatch ([Issue #74](https://github.com/panxxpan/Tela-H3-Studio/issues/74), thanks [@mytoop](https://github.com/mytoop))**:
+  - Moved long FFmpeg `filter_complex` graphs into temporary `-filter_complex_script` files to eliminate Win32 Error 206 command-line length overflows.
+
+---
+
 ## v0.5.3 (2026-12-16)
 
 ### Prompt `@` Autocomplete, Global Layout Hardening & Community PR/Issue Integrations
