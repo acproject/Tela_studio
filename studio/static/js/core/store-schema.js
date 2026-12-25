@@ -635,7 +635,8 @@ export function captureWorkspacePrefs() {
       latentUpscalerSize: state.video.latentUpscalerSize || '',
       latentUpscalerSteps: state.video.latentUpscalerSteps || 0,
       spectral: state.video.spectral || 'off',
-      controlnet: state.video.controlnet || 'off',
+      // controlnet is session-only: its required control media is never persisted,
+      // so restoring a bare model filename would create a blocked half-state.
       controlStrength: state.video.controlStrength ?? 1.0,
       controlStart: state.video.controlStart ?? 0.0,
       controlEnd: state.video.controlEnd ?? 1.0,
@@ -684,7 +685,6 @@ export function captureWorkspacePrefs() {
       latentUpscalerSize: state.swap.latentUpscalerSize || '',
       latentUpscalerSteps: state.swap.latentUpscalerSteps || 0,
       spectral: state.swap.spectral || 'off',
-      controlnet: state.swap.controlnet || 'off',
       controlStrength: state.swap.controlStrength ?? 1.0,
       controlStart: state.swap.controlStart ?? 0.0,
       controlEnd: state.swap.controlEnd ?? 1.0,
@@ -815,7 +815,8 @@ export function restoreWorkspacePrefs() {
       if (v.latentUpscalerSteps != null) call('syncLatentUpscale', 'video', 'steps', v.latentUpscalerSteps);
       if (v.spectral) state.video.spectral = v.spectral;
       if (v.upscaler) call('syncChainedUpscale', 'video', 'upscaler', v.upscaler);
-      if (v.controlnet) call('syncControlField', 'video', 'controlnet', v.controlnet);
+      // Never restore a persisted controlnet selection: control media is not
+      // persisted, so a restored model would hard-block generation with missing --control.
       if (v.extendFrames != null) call('syncExtendField', 'frames', v.extendFrames);
       if (v.extendAt != null) call('syncExtendField', 'at', v.extendAt);
       if (v.extendNoAudio != null) call('syncExtendField', 'noAudio', !!v.extendNoAudio);
