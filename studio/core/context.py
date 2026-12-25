@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import sys
 from typing import Any
 
@@ -23,9 +24,9 @@ def _read_app_version_const(name: str, fallback: str) -> str:
     return fallback
 
 
-STUDIO_VERSION = _read_app_version_const("STUDIO_VERSION", "0.5.3")
+STUDIO_VERSION = _read_app_version_const("STUDIO_VERSION", "0.5.7")
 RECOMMENDED_TELA_VERSION = _read_app_version_const("RECOMMENDED_TELA_VERSION", "0.5.1")
-BEST_TELA_VERSION = _read_app_version_const("BEST_TELA_VERSION", "0.5.22")
+BEST_TELA_VERSION = _read_app_version_const("BEST_TELA_VERSION", "0.5.25")
 
 
 RUNTIME_SINGLETONS: dict[str, Any] = {}
@@ -85,6 +86,153 @@ def _read_text_utf8_or_gbk(path: Path) -> str:
     return _decode_text_bytes(path.read_bytes())
 
 
+_POSIX_TELA_DIR_CANDIDATES: tuple[str, ...] = (
+    "tela-linux-x86_64-cu134",
+    "tela-linux-x86_64-cu128",
+    "tela-linux-x86_64",
+    "tela",
+)
+
+
+def no_window_flags(subproc_mod: Any = None, os_mod: Any = None) -> int:
+    """Returns CREATE_NO_WINDOW on Windows and 0 on POSIX."""
+    o = os_mod if os_mod is not None else app_attr("os", os)
+    if getattr(o, "name", os.name) != "nt":
+        return 0
+    sp = subproc_mod if subproc_mod is not None else subprocess
+    return int(getattr(sp, "CREATE_NO_WINDOW", 0) or 0)
+
+
+def resolve_tela_executable(
+    root_dir: Path | None = None,
+    bin_dir: Path | None = None,
+    *,
+    os_name: str | None = None,
+) -> Path:
+    """Resolves the local tela executable across Windows and Linux package layouts."""
+    ctx = globals().get("DEFAULT_CONTEXT")
+    r_dir = Path(root_dir) if root_dir is not None else Path(app_attr("ROOT_DIR", ctx.ROOT_DIR if ctx else Path(__file__).resolve().parents[2]))
+    b_dir = Path(bin_dir) if bin_dir is not None else Path(app_attr("BIN_DIR", ctx.BIN_DIR if ctx else (r_dir / "bin")))
+    eff_os = os_name if os_name is not None else getattr(app_attr("os", os), "name", os.name)
+    if eff_os == "nt":
+        for cand in (b_dir / "tela.exe", r_dir / "tela" / "tela.exe"):
+            if cand.is_file():
+                return cand
+        return b_dir / "tela.exe"
+    candidates: list[Path] = [b_dir / "tela"]
+    for sub_name in _POSIX_TELA_DIR_CANDIDATES:
+        candidates.append(b_dir / sub_name / "tela")
+    for sub_name in _POSIX_TELA_DIR_CANDIDATES:
+        candidates.append(r_dir / sub_name / "tela")
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    which_tela = shutil.which("tela")
+    if which_tela:
+        return Path(which_tela)
+    return b_dir / "tela"
+
+
+def _coerce_path(value: Any, fallback: Path | None = None) -> Path | None:
+    """Coerces string or PathLike values to Path while tolerating test mocks."""
+    if isinstance(value, (str, os.PathLike)):
+        return Path(value)
+    return fallback
+
+
+def tela_root_dir(
+    root_dir: Path | None = None,
+    bin_dir: Path | None = None,
+    tela_exe: Path | None = None,
+) -> Path:
+    """Returns the base directory hosting the active tela binary and sibling libraries."""
+    ctx = globals().get("DEFAULT_CONTEXT")
+    default_root = Path(__file__).resolve().parents[2]
+    r_dir = _coerce_path(root_dir if root_dir is not None else app_attr("ROOT_DIR", ctx.ROOT_DIR if ctx else default_root), default_root)
+    b_dir = _coerce_path(bin_dir if bin_dir is not None else app_attr("BIN_DIR", ctx.BIN_DIR if ctx else (r_dir / "bin")), r_dir / "bin")
+    exe = _coerce_path(tela_exe) if tela_exe is not None else resolve_tela_executable(root_dir=r_dir, bin_dir=b_dir)
+    if exe is not None and exe.is_file():
+        return exe.parent
+    for base in (b_dir, r_dir):
+        for sub_name in _POSIX_TELA_DIR_CANDIDATES:
+            cand_dir = base / sub_name
+            if (cand_dir / "tela").is_file() or (cand_dir / "lib").is_dir():
+                return cand_dir
+    return b_dir
+
+
+def tela_working_dir(tela_exe: Path | None = None, bin_dir: Path | None = None) -> Path:
+    """Returns the working directory for tela invocations without breaking BIN_DIR mocks."""
+    ctx = globals().get("DEFAULT_CONTEXT")
+    default_bin = Path(__file__).resolve().parents[2] / "bin"
+    exe = _coerce_path(tela_exe if tela_exe is not None else app_attr("TELA_EXE", ctx.TELA_EXE if ctx else resolve_tela_executable()))
+    b_dir = _coerce_path(bin_dir if bin_dir is not None else app_attr("BIN_DIR", ctx.BIN_DIR if ctx else default_bin), default_bin)
+    if exe is not None:
+        exe_parent = exe.parent
+        if (not b_dir.is_dir() or exe_parent != b_dir) and exe.is_file() and exe_parent.is_dir():
+            return exe_parent
+        if b_dir.is_dir():
+            return b_dir
+        if exe_parent.is_dir():
+            return exe_parent
+    return b_dir
+
+
+def ensure_tela_library_path(
+    tela_exe: Path | None = None,
+    bin_dir: Path | None = None,
+    root_dir: Path | None = None,
+    env: dict[str, str] | None = None,
+    *,
+    os_name: str | None = None,
+) -> str:
+    """Prepends bundled tela shared library directories to LD_LIBRARY_PATH on POSIX."""
+    os_mod = app_attr("os", os)
+    eff_os = os_name if os_name is not None else getattr(os_mod, "name", os.name)
+    if eff_os == "nt":
+        return ""
+    ctx = globals().get("DEFAULT_CONTEXT")
+    default_root = Path(__file__).resolve().parents[2]
+    r_dir = _coerce_path(root_dir if root_dir is not None else app_attr("ROOT_DIR", ctx.ROOT_DIR if ctx else default_root), default_root)
+    b_dir = _coerce_path(bin_dir if bin_dir is not None else app_attr("BIN_DIR", ctx.BIN_DIR if ctx else (r_dir / "bin")), r_dir / "bin")
+    exe = _coerce_path(
+        tela_exe
+        if tela_exe is not None
+        else app_attr("TELA_EXE", ctx.TELA_EXE if ctx else resolve_tela_executable(root_dir=r_dir, bin_dir=b_dir, os_name=eff_os))
+    )
+    cand_dirs: list[Path] = []
+    if exe is not None:
+        cand_dirs.extend([
+            exe.parent,
+            exe.parent / "lib",
+            exe.parent / "lib64",
+            exe.parent.parent / "lib",
+        ])
+    cand_dirs.extend([b_dir, b_dir / "lib"])
+    for sub_name in _POSIX_TELA_DIR_CANDIDATES:
+        cand_dirs.extend([
+            b_dir / sub_name,
+            b_dir / sub_name / "lib",
+            r_dir / sub_name,
+            r_dir / sub_name / "lib",
+        ])
+    target_env = env if env is not None else os_mod.environ
+    existing = [p for p in str(target_env.get("LD_LIBRARY_PATH") or "").split(os_mod.pathsep) if p]
+    seen = set(existing)
+    added: list[str] = []
+    for d in cand_dirs:
+        if not d.is_dir():
+            continue
+        ds = str(d)
+        if ds not in seen and ds not in added:
+            added.append(ds)
+    merged = added + existing
+    val = os_mod.pathsep.join(merged)
+    if val:
+        target_env["LD_LIBRARY_PATH"] = val
+    return val
+
+
 @dataclass(frozen=True)
 class StudioContext:
     """Immutable default directory and file paths for Tela Studio."""
@@ -111,7 +259,7 @@ class StudioContext:
             STUDIO_DIR=s_dir,
             ROOT_DIR=r_dir,
             BIN_DIR=b_dir,
-            TELA_EXE=b_dir / ("tela.exe" if os.name == "nt" else "tela"),
+            TELA_EXE=resolve_tela_executable(root_dir=r_dir, bin_dir=b_dir),
             OUTPUT_DIR=out_dir,
             UPLOAD_DIR=out_dir / "uploads",
             CONFIG_FILE=r_dir / "studio_config.json",
@@ -191,6 +339,11 @@ RECIPES_FILE = DEFAULT_CONTEXT.RECIPES_FILE
 PROMPTS_FILE = DEFAULT_CONTEXT.PROMPTS_FILE
 TASK_HISTORY_FILE = DEFAULT_CONTEXT.TASK_HISTORY_FILE
 DEBUG_LOG_FILE = DEFAULT_CONTEXT.DEBUG_LOG_FILE
+ensure_tela_library_path(
+    tela_exe=TELA_EXE,
+    bin_dir=BIN_DIR,
+    root_dir=ROOT_DIR,
+)
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]|\x1b\].*?(?:\x07|\x1b\\)")
 HUD_UP_RE = re.compile(r"\x1b\[(\d+)A")
@@ -232,5 +385,10 @@ __all__ = [
     "_decode_text_bytes",
     "_read_text_utf8_or_gbk",
     "app_attr",
+    "ensure_tela_library_path",
+    "no_window_flags",
     "register_runtime_singletons",
+    "resolve_tela_executable",
+    "tela_root_dir",
+    "tela_working_dir",
 ]

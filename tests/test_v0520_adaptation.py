@@ -375,8 +375,8 @@ class ModelRegistryV0520Tests(unittest.TestCase):
 
 class CapabilitiesTuringAndDoctorV0520Tests(unittest.TestCase):
     def test_capabilities_version_matrix_and_turing_support(self):
-        self.assertEqual(studio_app.STUDIO_VERSION, "0.5.3")
-        self.assertEqual(studio_app.BEST_TELA_VERSION, "0.5.22")
+        self.assertEqual(studio_app.STUDIO_VERSION, "0.5.7")
+        self.assertEqual(studio_app.BEST_TELA_VERSION, "0.5.25")
 
         caps_19 = studio_app.compute_tela_capabilities("0.5.19", probe_cli=False)
         caps_20 = studio_app.compute_tela_capabilities("0.5.20", probe_cli=False)
@@ -937,6 +937,11 @@ class ControlNetDialsRefsSparkTests(unittest.TestCase):
             # RefModBuildReq accepts match/max and passes on to CLI
             rm_req = studio_app.RefModBuildReq(name="hero_char", ref_items=[str(img_ref)], ref_size_mode="max")
             self.assertEqual(rm_req.ref_size_mode, "max")
+
+            # generation_runner strips :match/:max modifiers before local file checks (color_match & swap extra refs)
+            runner_src = (Path(__file__).resolve().parent.parent / "studio" / "services" / "generation_runner.py").read_text(encoding="utf-8")
+            self.assertIn('cm_src_path = _parse_ref_item_modifiers(cm_src_raw)["path"]', runner_src)
+            self.assertIn('cleaned_extra = _parse_ref_item_modifiers(str(raw_extra or ""))["path"]', runner_src)
 
     @unittest.skipUnless(os.name == "nt", "Windows path staging uses WindowsPath semantics")
     def test_windows_gbk_staging_preserves_modifiers_across_v0520_flags(self):

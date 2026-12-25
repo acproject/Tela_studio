@@ -40,6 +40,8 @@ from studio.core.config_store import (
     _normalize_model_download_source,
     _normalize_preview_mode,
     _normalize_text_quant,
+    _normalize_video_codec,
+    _normalize_video_preset,
     _resolve_comfy_models_dir,
     _tela_runtime_env,
     load_config,
@@ -1598,7 +1600,7 @@ def save_settings_service(req: SettingsReq) -> dict[str, Any]:
         cfg["vram_policy"] = raw_pol
     if req.vram_budget_mode is not None:
         raw_bm = str(req.vram_budget_mode).strip().lower()
-        if raw_bm not in ("recommended", "low", "high", "custom"):
+        if raw_bm not in ("recommended", "low", "high", "custom", "unlimited"):
             raise HTTPException(status_code=400, detail="无效的显存预算档位 (vram_budget_mode)")
         cfg["vram_budget_mode"] = raw_bm
     if req.vram_budget_custom_gb is not None:
@@ -1676,6 +1678,16 @@ def save_settings_service(req: SettingsReq) -> dict[str, Any]:
         cfg["preview_mode"] = _normalize_preview_mode(raw_pm)
     if req.gpu_limit is not None:
         cfg["gpu_limit"] = _normalize_gpu_limit(req.gpu_limit)
+    if req.video_codec is not None:
+        raw_vc = str(req.video_codec or "").strip().lower()
+        if raw_vc not in ("libx264", "auto", "h264_nvenc"):
+            raise HTTPException(status_code=400, detail="无效的视频编码器 (video_codec)")
+        cfg["video_codec"] = _normalize_video_codec(raw_vc)
+    if req.video_preset is not None:
+        raw_vp = str(req.video_preset or "").strip().lower()
+        if raw_vp and _normalize_video_preset(raw_vp) != raw_vp:
+            raise HTTPException(status_code=400, detail="无效的视频编码预设 (video_preset)")
+        cfg["video_preset"] = _normalize_video_preset(raw_vp)
     if req.comfyui_fallback is not None:
         cfg["comfyui_fallback"] = bool(req.comfyui_fallback)
         inv_caches()
@@ -1701,6 +1713,12 @@ def save_settings_service(req: SettingsReq) -> dict[str, Any]:
         cfg["extra_models_dirs"] = norm_extra_dirs
     if req.user_ui_mode in ("beginner", "pro"):
         cfg["user_ui_mode"] = req.user_ui_mode
+    if req.llm_provider is not None:
+        cfg["llm_provider"] = "local_agent" if str(req.llm_provider).strip().lower() == "local_agent" else "api"
+    if req.llm_local_agent is not None:
+        cfg["llm_local_agent"] = str(req.llm_local_agent).strip().lower() or "auto"
+    if req.llm_local_agent_model is not None:
+        cfg["llm_local_agent_model"] = str(req.llm_local_agent_model).strip()
     if req.llm_api_base is not None:
         cfg["llm_api_base"] = req.llm_api_base.strip()
     if req.clear_llm_key:
@@ -1711,6 +1729,8 @@ def save_settings_service(req: SettingsReq) -> dict[str, Any]:
         cfg["llm_model"] = req.llm_model.strip()
     if req.llm_auto_analyze is not None:
         cfg["llm_auto_analyze"] = bool(req.llm_auto_analyze)
+    if req.llm_auto_unload is not None:
+        cfg["llm_auto_unload"] = bool(req.llm_auto_unload)
     if req.auto_check_update is not None:
         cfg["auto_check_update"] = bool(req.auto_check_update)
     if req.update_mirror is not None:
