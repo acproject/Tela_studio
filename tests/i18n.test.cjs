@@ -251,7 +251,7 @@ test('Beginner swap blur_mode syncs and drag-drop prevents navigation while uplo
 
 test('Storyboard Dual-Mode cleanly separates Frame+Text cuts and RefMod Pack mode plus v0.4.5 UI controls',async()=>{
   const html=readFrontendCorpus();
-  assert.ok(html.includes('<title>Tela Studio v0.5.7</title>'));
+  assert.ok(html.includes('<title>Tela Studio v0.5.9</title>'));
   assert.ok(html.includes('id="bShotFirstDrop"')&&html.includes('id="bShotLastDrop"'));
   assert.ok(html.includes('id="pShotFirstDrop"')&&html.includes('id="pShotLastDrop"'));
   assert.ok(html.includes('id="bShotsModeSeg"')&&html.includes('id="pShotsModeSeg"'));

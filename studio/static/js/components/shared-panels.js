@@ -389,6 +389,8 @@ export function renderTopHardware() {
   const txt = document.getElementById('topGpuTxt');
   const bT = document.getElementById('bMatchTitle');
   const bS = document.getElementById('bMatchSub');
+  const hwBanner = document.getElementById('hwUnsupportedBanner');
+  const hwBannerTxt = document.getElementById('hwUnsupportedTxt');
 
   const vram = doc.vram_total_gb || 0;
   const gpu = doc.gpu_name || '未检测到 GPU';
@@ -406,8 +408,15 @@ export function renderTopHardware() {
     txt.textContent = `${gpuPrefix}${gpu} (sm_${cc})${cudaTag} · 架构不支持`;
     bT.textContent = `${gpuPrefix}显卡架构暂不支持 (sm_${cc})`;
     bS.textContent = '官方 Tela 预编译包需 RTX 30/40/50 系 (sm_86+)，Turing sm_75 需自编译 v0.5.20+';
+    if (hwBanner) hwBanner.classList.remove('hidden');
+    if (hwBannerTxt) {
+      hwBannerTxt.textContent = cc > 0 && cc < 75
+        ? `检测到显卡 ${gpu} (sm_${cc})：GTX 10 系 (Pascal sm_61) 及更早架构不受官方 Tela 预编译内核支持（官方二进制仅支持 RTX 30/40/50 sm_86+；RTX 20 sm_75 需自编译 v0.5.20+）。`
+        : `检测到显卡 ${gpu} (sm_${cc}) 暂不受当前 Tela 内核支持。`;
+    }
     return;
   }
+  if (hwBanner) hwBanner.classList.add('hidden');
   const isTuring = cc >= 75 && cc < 86;
   const envOk = env.cublas_ok && env.ffmpeg_ok && env.driver?.driver_ok !== false;
   const anyReady = models.ready_for_swap || models.ready_for_video || models.ready_for_image || models.ready_for_upscale;
@@ -441,8 +450,9 @@ export function inferLoraFamilyJs(name) {
   if (low.includes('codecopsd')) return 'codecopsd';
   if (low.includes('dwd') || low.includes('pi_h3')) return 'dwd';
   if (low.includes('anyflow')) return 'anyflow2';
-  if (low.includes('fl2v_turbo_8step') || low.includes('lightx2v')) return 'lightx2v';
+  if (low.includes('dmad')) return low.includes('4step') ? 'dmad_4step' : 'dmad_8step';
   if (low.includes('pika')) return low.includes('8step') ? 'pika_8step' : 'pika';
+  if (low.includes('fl2v_turbo_8step') || low.includes('ref2v_turbo_8step') || low.includes('turbo_4step') || low.includes('lightx2v')) return 'lightx2v';
   return 'style';
 }
 
@@ -462,8 +472,7 @@ export function inferVideoTargetRoleJs() {
     return 'fl2va';
   }
   const sub = state.video.submode || 'standard';
-  if (sub === 'multiref') return state.video.multiItems.length > 0 || state.video.refmods.length > 0 ? 'ref2va' : 'fl2va';
-  if (sub === 'inpaint') return 'ref2va';
+  if (sub === 'multiref' || sub === 'inpaint') return 'ref2va';
   if (sub === 'shots') {
     const hasShotRawRefs = (state.video.shotsRefs || []).length > 0
       || (state.video.shots || []).some(s => s && ((Array.isArray(s.ref) && s.ref.length > 0) || (typeof s.ref === 'string' && s.ref.trim())));
@@ -609,12 +618,23 @@ export function renderExtraLoras(kind) {
     box.innerHTML = '';
     return;
   }
+  const _baseName = (v) => String(v || '').trim().replace(/\\/g, '/').split('/').pop().toLowerCase();
+  const _matchLora = (a, b) => {
+    const la = String(a || '').trim().toLowerCase();
+    const lb = String(b || '').trim().toLowerCase();
+    return !!la && !!lb && (la === lb || _baseName(la) === _baseName(lb));
+  };
   box.innerHTML = list.map((item, idx) => {
     const curFile = String(item?.file || '');
-    const curKnown = cleanLoras.some(l => l.filename === curFile);
+    let matchedOnce = false;
+    const optsBody = cleanLoras.map(l => {
+      const isSel = !matchedOnce && _matchLora(curFile, l.filename);
+      if (isSel) matchedOnce = true;
+      return `<option value="${esc(l.filename)}"${isSel ? ' selected' : ''} data-i18n-skip>${esc(l.filename)}</option>`;
+    }).join('');
     const optsHtml = `<option value="">选择 LoRA...</option>`
-      + (curFile && !curKnown ? `<option value="${esc(curFile)}" selected data-i18n-skip>${esc(curFile)}</option>` : '')
-      + cleanLoras.map(l => `<option value="${esc(l.filename)}"${l.filename === curFile ? ' selected' : ''} data-i18n-skip>${esc(l.filename)}</option>`).join('');
+      + (curFile && !matchedOnce ? `<option value="${esc(curFile)}" selected data-i18n-skip>${esc(curFile)}</option>` : '')
+      + optsBody;
     const curMode = String(item?.mode || 'auto');
     const strVal = item?.strength != null ? item.strength : 0.8;
     return `
@@ -695,12 +715,24 @@ export function refreshCompatibilitySelects() {
   const loras = m.available_loras || [];
   const cc = appStatus?.env?.doctor?.gpu_cc || 0;
 
-  // Group LoRAs by matching role in BOTH Beginner & Pro
+  // Group LoRAs by matching role in BOTH Beginner & Pro; auto-remap cross-role accel LoRA within same family
   const vidRole = inferVideoTargetRoleJs();
+  let wantVidLora = state.video.lora;
+  if (!expertOverride && (vidRole === 'fl2va' || vidRole === 'ref2va') && wantVidLora && wantVidLora !== 'auto' && wantVidLora !== 'none') {
+    const curL = loras.find(l => l.filename === wantVidLora);
+    const lLow = String(wantVidLora).toLowerCase();
+    const isCross = (curL && curL.role && curL.role !== 'any' && curL.role !== 'general' && curL.role !== vidRole)
+      || (!curL && ((vidRole === 'fl2va' && lLow.includes('ref2v')) || (vidRole === 'ref2va' && lLow.includes('fl2v'))));
+    if (isCross) {
+      const mapped = invokeAction('_findSameFamilyLoraForRole', wantVidLora, vidRole);
+      if (mapped) wantVidLora = mapped;
+    }
+  }
   const vidLoraHtml = buildGroupedLoraHtml(loras, vidRole, true, false);
-  _spFillKeep('bVidLora', vidLoraHtml, state.video.lora, true);
-  _spFillKeep('pvLora', vidLoraHtml, state.video.lora, true);
-  state.video.lora = document.getElementById('pvLora')?.value || 'auto';
+  _spFillKeep('bVidLora', vidLoraHtml, wantVidLora, true);
+  _spFillKeep('pvLora', vidLoraHtml, wantVidLora, true);
+  const pvLoraEl = document.getElementById('pvLora');
+  state.video.lora = pvLoraEl ? (pvLoraEl.value || 'auto') : (wantVidLora || 'auto');
 
   const swapLoraHtml = buildGroupedLoraHtml(loras, 'ref2va', true, false);
   _spFillKeep('bSwapLora', swapLoraHtml, state.swap.lora, true);
@@ -1074,6 +1106,7 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
 }
 
 export function setMode(m, persist = false) {
+  invokeAction('invalidatePendingPreflight');
   invokeAction('closePresetWorkshop', { skipRestoreView: true });
   mode = m;
   document.getElementById('btn-beg').classList.toggle('active', m === 'beginner');
@@ -1107,6 +1140,7 @@ export function getSwapCtaLabel() {
 }
 
 export function setTask(t) {
+  invokeAction('invalidatePendingPreflight');
   const pwEl = document.getElementById('presetWorkshopView');
   if (pwEl && !pwEl.classList.contains('hidden')) {
     invokeAction('closePresetWorkshop');

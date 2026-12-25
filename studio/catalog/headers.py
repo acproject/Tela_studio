@@ -152,7 +152,7 @@ def inspect_h3_lora_header(file_path: Path) -> dict[str, Any]:
         res["role"] = "codecopsd"
     elif "fl2v" in name_low or ("anyflow" in name_low and "t2v" in name_low):
         res["role"] = "fl2va"
-    elif "ref2v" in name_low:
+    elif "ref2v" in name_low or "reframe" in name_low:
         res["role"] = "ref2va"
     else:
         res["role"] = "any"

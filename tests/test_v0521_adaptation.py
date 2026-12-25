@@ -171,8 +171,8 @@ def _cfg(models_dir: Path, **overrides) -> dict:
 
 class VersionCapsAndDoctorV0521Tests(unittest.TestCase):
     def test_best_version_and_v0521_capabilities_matrix(self):
-        self.assertEqual(studio_app.BEST_TELA_VERSION, "0.5.25")
-        self.assertEqual(core_context.BEST_TELA_VERSION, "0.5.25")
+        self.assertEqual(studio_app.BEST_TELA_VERSION, "0.5.26")
+        self.assertEqual(core_context.BEST_TELA_VERSION, "0.5.26")
 
         caps_20 = studio_app.compute_tela_capabilities("0.5.20", probe_cli=False)
         caps_21 = studio_app.compute_tela_capabilities("0.5.21", probe_cli=False)

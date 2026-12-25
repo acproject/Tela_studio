@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tela Studio v0.5.7 Linux Bootstrap & Launcher
+# Tela Studio v0.5.9 Linux Bootstrap & Launcher
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -23,7 +23,7 @@ EOF
 fi
 
 echo "============================================================"
-echo "  Tela Studio v0.5.7 (Linux Beta)"
+echo "  Tela Studio v0.5.9 (Linux Beta)"
 echo "============================================================"
 
 is_working_python() {

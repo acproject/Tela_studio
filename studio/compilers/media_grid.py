@@ -210,6 +210,7 @@ def probe_media_file(file_path: Path) -> dict[str, Any]:
         "probed": False,
         "orientation": "unknown",
         "duration": 0.0,
+        "video_duration": 0.0,
         "fps": 24.0,
         "nb_frames": 0,
         "has_audio": False,
@@ -264,6 +265,14 @@ def probe_media_file(file_path: Path) -> dict[str, Any]:
                     res["nb_frames"] = int(st.get("nb_frames") or 0)
                 except (TypeError, ValueError):
                     res["nb_frames"] = 0
+                raw_st_dur = st.get("duration")
+                if raw_st_dur is not None:
+                    try:
+                        st_dur_val = float(raw_st_dur)
+                        if st_dur_val > 0:
+                            res["video_duration"] = round(st_dur_val, 3)
+                    except (TypeError, ValueError):
+                        pass
                 rot = 0
                 raw_rot = (st.get("tags") or {}).get("rotate")
                 if raw_rot is not None:
@@ -294,6 +303,11 @@ def probe_media_file(file_path: Path) -> dict[str, Any]:
         dur = data.get("format", {}).get("duration")
         if dur:
             res["duration"] = round(float(dur), 2)
+        if res["video_duration"] <= 0:
+            if res["nb_frames"] > 0 and res["fps"] > 0:
+                res["video_duration"] = round(float(res["nb_frames"]) / float(res["fps"]), 3)
+            elif res["duration"] > 0:
+                res["video_duration"] = float(res["duration"])
 
         w, h = res["width"], res["height"]
         if w > 0 and h > 0:
@@ -846,6 +860,8 @@ def infer_lora_family(lora: str) -> str:
         return "dwd"
     if "anyflow" in low:
         return "anyflow2"
+    if "dmad" in low:
+        return "dmad"
     if _is_lightx2v_lora(low):
         return "lightx2v"
     if "pika" in low:

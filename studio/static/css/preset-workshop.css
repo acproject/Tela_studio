@@ -1469,6 +1469,11 @@ html[data-theme="dark"] .bp-source-badge.origin-comfy { color: #6EE7B7; }
   margin: 0 auto;
   padding: 16px 20px 36px;
 }
+@media (max-width: 1400px) {
+  #beginnerView.bw-shell {
+    padding-right: 38px;
+  }
+}
 #beginnerView.bw-shell.hidden {
   display: none !important;
 }
@@ -3740,3 +3745,107 @@ html[data-theme="dark"] .bw-list-cap.is-official { color: #BAE6FD; }
 }
 html[data-theme="dark"] .pw-exp-tag { background: rgba(245, 158, 11, 0.22); color: #FCD34D; }
 .pw-cfg-exp { flex: 0 0 auto; padding: 3px 7px !important; }
+
+/* --- Same-Resolution Dual-Pass Handoff Panel --- */
+.pw-dp-box {
+  margin-top: 10px;
+  padding: 11px 13px;
+  border-radius: 12px;
+  border: 1px solid rgba(245, 158, 11, 0.36);
+  background: rgba(245, 158, 11, 0.055);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+html[data-theme="dark"] .pw-dp-box {
+  border-color: rgba(251, 191, 36, 0.38);
+  background: rgba(245, 158, 11, 0.09);
+}
+.pw-dp-hd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.pw-dp-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
+  cursor: pointer;
+}
+.pw-dp-hint {
+  font-size: 11.5px;
+  color: var(--ink-2);
+}
+.pw-dp-bar {
+  display: flex;
+  width: 100%;
+  height: 28px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.pw-dp-seg {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 8px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pw-dp-seg.p1 { background: rgba(37, 99, 235, 0.16); color: #1D4ED8; }
+.pw-dp-seg.p2 { background: rgba(245, 158, 11, 0.22); color: #B45309; border-left: 2px dashed rgba(217, 119, 6, 0.72); }
+html[data-theme="dark"] .pw-dp-seg.p1 { background: rgba(59, 130, 246, 0.24); color: #93C5FD; }
+html[data-theme="dark"] .pw-dp-seg.p2 { background: rgba(245, 158, 11, 0.26); color: #FCD34D; border-left-color: rgba(251, 191, 36, 0.8); }
+.pw-dp-loras {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pw-dp-extra-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.pw-dp-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 99px;
+  font-size: 10.5px;
+  font-weight: 700;
+  background: rgba(245, 158, 11, 0.18);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  color: #B45309;
+  white-space: nowrap;
+}
+html[data-theme="dark"] .pw-dp-badge {
+  background: rgba(245, 158, 11, 0.24);
+  color: #FCD34D;
+}
+.pv-dp-banner {
+  margin-top: 6px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(245, 158, 11, 0.42);
+  background: rgba(245, 158, 11, 0.09);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--ink);
+}
+html[data-theme="dark"] .pv-dp-banner {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(251, 191, 36, 0.4);
+}
+.pv-dp-banner-txt { line-height: 1.4; }

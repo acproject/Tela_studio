@@ -406,7 +406,10 @@ def evaluate_vram_and_window(
 
     if commit_tight:
         level = "err"
-        summary = f"提交内存偏紧：当前可用提交 {commit_avail_gb} GB（预计需 ~{need_commit_gb} GB），建议在设置开启 text=int4 或调大虚拟内存。"
+        if is_text_4bit:
+            summary = f"提交内存偏紧：当前可用提交 {commit_avail_gb} GB（预计需 ~{need_commit_gb} GB）。已启用 4-bit 文本编码，建议调大 Windows 虚拟内存（页面文件）或关闭占用内存的后台程序。"
+        else:
+            summary = f"提交内存偏紧：当前可用提交 {commit_avail_gb} GB（预计需 ~{need_commit_gb} GB），建议在设置开启 text=int4 或调大虚拟内存。"
     elif stream_floor_tight:
         level = "warn"
         summary = f"流式预算偏紧：当前安全线 ({mode_cn}) = {vram_budget}，但本任务全流式底噪约 ~{est_stream_floor_gb}G（建议降分辨率档位、调高安全线或用 || 分段）。"
@@ -771,6 +774,7 @@ _READINESS_CONFLICTS = {
     "text_w4a16_requires_0522", "text_int4_missing_prebuilt_0522",
     "attn_fp8_requires_ada",
     "spectral_requires_0523", "liteca_requires_0524", "taomate_requires_0524",
+    "reframe_lora_missing", "reframe_pika_lora_missing",
 }
 
 
@@ -819,6 +823,7 @@ def _validate_l0_l2_l3_common(
     tela_caps: dict[str, Any] | None = None,
     scan: dict[str, Any] | None = None,
     has_keyframes: bool = False,
+    dual_pass_enabled: bool = False,
 ) -> tuple[list[dict[str, Any]], str]:
     """Runs L0/L1/L2/L3 priority checks shared across Video, Swap, and Image."""
     conflicts: list[dict[str, Any]] = []
@@ -1461,7 +1466,7 @@ def _validate_l0_l2_l3_common(
 
     if task_kind in ("video", "swap") and not has_dwd and not is_remake:
         if lora_fam == "pika":
-            if (valid_knots and knot_steps != 6) or (samp_low in ("euler", "piflow")) or (steps > 0 and steps != 6):
+            if not dual_pass_enabled and ((valid_knots and knot_steps != 6) or (samp_low in ("euler", "piflow")) or (steps > 0 and steps != 6)):
                 _add_conflict(
                     conflicts,
                     cid="pika_sampling_conflict",
@@ -1508,7 +1513,7 @@ def _validate_l0_l2_l3_common(
                 )
         elif lora_fam == "lightx2v":
             lx_target = 4 if "4step" in (effective_lora or "").lower() else 8
-            if valid_knots or samp_low in ("lcm", "piflow") or (steps > 0 and steps != lx_target):
+            if not dual_pass_enabled and (valid_knots or samp_low in ("lcm", "piflow") or (steps > 0 and steps != lx_target)):
                 _add_conflict(
                     conflicts,
                     cid="lightx2v_sampling_conflict",
@@ -1554,7 +1559,7 @@ def _validate_l0_l2_l3_common(
                     fix_patch={"step_cache": "off"},
                 )
         elif lora_fam == "anyflow2":
-            if samp_low in ("lcm", "piflow") or (steps > 0 and steps not in (4, 6, 8)):
+            if not dual_pass_enabled and (samp_low in ("lcm", "piflow") or (steps > 0 and steps not in (4, 6, 8))):
                 _add_conflict(
                     conflicts,
                     cid="anyflow2_sampling_conflict",
@@ -1579,7 +1584,7 @@ def _validate_l0_l2_l3_common(
                 )
         elif lora_fam == "none":
             is_baked_fast = _infer_is_baked_fast_ckpt(effective_ckpt)
-            if samp_low in ("lcm", "piflow") and not (
+            if not dual_pass_enabled and samp_low in ("lcm", "piflow") and not (
                 is_baked_fast and samp_low == "lcm" and "pika" in (effective_ckpt or "").lower()
             ):
                 _add_conflict(
@@ -1593,7 +1598,7 @@ def _validate_l0_l2_l3_common(
                     fix_patch={"sampler": "euler"},
                     expert_override=expert_override,
                 )
-            if not is_omni and not is_baked_fast and ((valid_knots and knot_steps <= 8) or (not valid_knots and 0 < steps < 10)):
+            if not dual_pass_enabled and not is_omni and not is_baked_fast and ((valid_knots and knot_steps <= 8) or (not valid_knots and 0 < steps < 10)):
                 _add_conflict(
                     conflicts,
                     cid="native_too_few_steps",
@@ -1742,6 +1747,40 @@ def _lint_prompt_density(
     return warns
 
 
+def _audit_host_ram_budget_guard(
+    conflicts: list[dict[str, Any]],
+    cfg: dict[str, Any],
+    doc: dict[str, Any],
+) -> None:
+    """Warns when manual --ram-budget approaches or exceeds physical RAM (TDR / pagefile thrash / BSOD risk)."""
+    if str(cfg.get("ram_budget_mode") or "auto").strip().lower() != "custom":
+        return
+    try:
+        ram_custom = float(cfg.get("ram_budget_custom_gb") or 0.0)
+        ram_total = float((doc or {}).get("ram_total_gb") or 0.0)
+    except (TypeError, ValueError):
+        return
+    if ram_custom <= 0 or ram_total <= 0:
+        return
+    safe_ceiling = max(8.0, round(ram_total - 4.0, 1))
+    if ram_custom > safe_ceiling:
+        vmode = str(cfg.get("vram_budget_mode") or "recommended").strip().lower()
+        combo_note = "，且当前显存预算处于高档/不限制模式" if vmode in ("high", "unlimited") else ""
+        _add_conflict(
+            conflicts,
+            cid="ram_budget_near_physical_limit",
+            layer="L4",
+            severity="warn",
+            hard=False,
+            message=(
+                f"手动系统内存上限 ({ram_custom:g}G) 已接近或超过物理内存 ({ram_total:g}G){combo_note}，"
+                "易引发页面文件抖动、显卡驱动超时 (TDR) 或 Windows 蓝屏；建议在「设置 → 模型与显存」切回内存自动调度。"
+            ),
+            fix_label="恢复内存自动调度",
+            fix_patch={"ram_budget_mode": "auto"},
+        )
+
+
 __all__ = [
     "PlanDiagnostics",
     "StageSizeChain",
@@ -1755,6 +1794,7 @@ __all__ = [
     "_add_conflict",
     "_add_model_readiness",
     "_audit_extra_cli_args",
+    "_audit_host_ram_budget_guard",
     "_build_chained_post_upscale_cmd",
     "_compute_streaming_budget",
     "_enrich_vram_plan_policy",

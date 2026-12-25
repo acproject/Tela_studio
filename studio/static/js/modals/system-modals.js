@@ -458,26 +458,15 @@ export function renderModelManager() {
       sub: '15.8G · 自动 ConvRot INT8 / 可选 BF16',
       ids: ['seedvr2_7b_sharp_dit', 'seedvr2_ema_vae']
     },
-    {
-      id: 'latent_upscaler', title: 'H3 3D-Conv v1 潜空间二采',
-      sub: '0.6G · 原版 3D-Conv 潜空间二采 · 自然通用 (v0.5.20+)',
-      ids: ['latent_upscaler_3d_conv']
-    },
-    {
-      id: 'latent_upscaler_lms', title: 'H3 LMS v0.1 锐度潜空间二采',
-      sub: '0.6G · 社区 LMS 锐度微调版 · 边缘更清晰 (v0.5.20+)',
-      ids: ['latent_upscaler_lms_v01']
-    },
-    {
-      id: 'controlnet_v2', title: 'Fun ControlNet-Union v2',
-      sub: '4.2G · 骨骼 / 深度 / Canny 结构控制 (INT8 · v0.5.20+)',
-      ids: ['controlnet_union_v2_int8']
-    }
+    { id: 'latent_upscaler', title: 'H3 3D-Conv v1 潜空间二采', sub: '0.6G · 原版 3D-Conv 潜空间二采 · 自然通用 (v0.5.20+)', ids: ['latent_upscaler_3d_conv'] },
+    { id: 'latent_upscaler_lms', title: 'H3 LMS v0.1 锐度潜空间二采', sub: '0.6G · 社区 LMS 锐度微调版 · 边缘更清晰 (v0.5.20+)', ids: ['latent_upscaler_lms_v01'] },
+    { id: 'controlnet_v2', title: 'Fun ControlNet-Union v2', sub: '4.2G · 骨骼 / 深度 / Canny 结构控制 (INT8 · v0.5.20+)', ids: ['controlnet_union_v2_int8'] },
+    { id: 'reframe', title: 'ReFrame 视频扩画幅/救片', sub: '0.56G · 扩画幅(16:9⇄9:16)与涂抹去杂物专用 LoRA（写实稳机位最佳）', ids: ['lora_reframe_h3_v1', 'lora_pika_ref2va_6step'] }
   ];
 
   document.getElementById('mgrPkgGrid').innerHTML = pkgDefs.map(p => {
     const on = store.mgrPkgs.has(p.id);
-    const isAddonPkg = p.id.startsWith('upscale_') || p.id.startsWith('latent_upscaler') || p.id === 'controlnet_v2';
+    const isAddonPkg = p.id.startsWith('upscale_') || p.id.startsWith('latent_upscaler') || p.id === 'controlnet_v2' || p.id === 'reframe';
     const pkgIds = isAddonPkg ? p.ids : [...coreIds, ...p.ids];
     const allInst = pkgIds.every(id => catById[id]?.installed);
     const missGb = pkgIds.reduce((a, id) => a + (catById[id]?.installed ? 0 : (catById[id]?.size_gb || 0)), 0);
@@ -974,9 +963,9 @@ function _renderLocalAiAgents() {
   const notes = [
     unauth.length ? `未登录账号：${unauth.map(x => x.name).join('、')}` : '',
     broken.length ? `异常已跳过：${broken.map(b => b.name).join('、')}` : '',
-    noCli.length ? `未装命令行：${noCli.map(x => x.name).join('、')}` : '',
+    noCli.length ? `未装命令行：${noCli.map(x => x.install_hint ? `${x.name} (${x.install_hint})` : x.name).join('、')}` : '',
   ].filter(Boolean);
-  const foot = `<div class="la-foot">支持自动识别：Antigravity / ZCode / WorkBuddy / DeepSeek Harness / Gemini / Qwen / Ollama / LM Studio / Claude / Codex${notes.length ? ' · ' + esc(notes.join(' · ')) : ''}</div>`;
+  const foot = `<div class="la-foot">支持自动识别：Antigravity / ZCode / WorkBuddy / 豆包 / DeepSeek Harness / Gemini / Qwen / Ollama / LM Studio / Claude / Codex${notes.length ? ' · ' + esc(notes.join(' · ')) : ''}</div>`;
   host.innerHTML = ready.length ? (cards.join('') + foot) : (cards[0] + `<div class="la-empty">暂未检测到可用本地 Agent，可点击“扫描本机 Agent”或切回手动 API 接口。</div>` + foot);
 }
 
@@ -1030,6 +1019,7 @@ export function captureSettingsSnapshot() {
   const g = id => document.getElementById(id);
   return JSON.stringify({
     models_dir: String(g('cfgModelsDir')?.value || '').trim(),
+    tela_bin_dir: String(g('cfgTelaBinDir')?.value || '').trim(),
     comfyui_fallback: g('cfgComfyFallback')?.checked !== false,
     download_source: normalizeModelDownloadSource(g('cfgDownloadSource')?.value || 'modelscope'),
     gpu_device: String(g('cfgGpuSel')?.value || '0'),
@@ -1063,6 +1053,8 @@ export function fillSettingsModal() {
   const c = store.appStatus?.config || {};
   const env = store.appStatus?.env || {};
   document.getElementById('cfgModelsDir').value = c.models_dir || '';
+  const tbEl = document.getElementById('cfgTelaBinDir'); if (tbEl) tbEl.value = c.tela_bin_dir || '';
+  const tbSt = document.getElementById('cfgTelaBinStatus'); if (tbSt) tbSt.textContent = env.effective_tela_exe ? `当前：${env.effective_tela_exe}${env.doctor?.tela_version ? ` (v${env.doctor.tela_version})` : ''}` : '';
   document.getElementById('cfgVramPolicy').value = c.vram_policy || 'auto';
   const tqEl = document.getElementById('cfgTextQuant');
   if (tqEl) tqEl.value = c.text_quant || (c.text_int4 ? 'int4' : 'auto');
@@ -1114,7 +1106,7 @@ export function fillSettingsModal() {
   const aboutVerEl = document.getElementById('aboutVerLine');
   if (aboutVerEl) {
     const stVer = store.appStatus?.version || '0.5.5';
-    const bestTela = store.appStatus?.update?.tela_compat?.best_version || store.updateInfo?.tela_compat?.best_version || '0.5.24';
+    const bestTela = store.appStatus?.update?.tela_compat?.best_version || store.updateInfo?.tela_compat?.best_version || '0.5.26';
     aboutVerEl.textContent = `Tela Studio v${stVer} · Best Engine: tela v${bestTela}`;
   }
   globalThis.syncOfficialAndIntegrityUi?.(store.appStatus);
@@ -1297,6 +1289,7 @@ export async function saveSettings(opts = {}) {
     const mcpPortRaw = Number(document.getElementById('cfgMcpPort')?.value || 0);
     const payload = {
       models_dir: document.getElementById('cfgModelsDir').value.trim(),
+      tela_bin_dir: (document.getElementById('cfgTelaBinDir')?.value || '').trim(),
       gpu_device: Math.max(0, Number(document.getElementById('cfgGpuSel')?.value || 0)),
       vram_policy: document.getElementById('cfgVramPolicy').value,
       vram_budget_mode: store.cfgVramBudgetMode,

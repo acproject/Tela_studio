@@ -1,20 +1,20 @@
 {
   "schema": "tela-studio-integrity-v1",
-  "version": "0.5.7",
+  "version": "0.5.9",
   "author": "Shawll (panxxpan)",
   "repo": "panxxpan/Tela-H3-Studio",
   "notice_sha256": "c9996e1dc0de12ba9ec1c0bc39b5d23da00ba925a8146b98e269c88a53929324",
   "files": {
     "run_tela.py": "ce49079b026d1c4b8eb786c78de1403ff715a6fb1e7c76297b21efda62b7822b",
-    "启动Tela创作中台.bat": "483a171adc403b9c138e417b1faf1992a723b157b965914d8578518a7087e480",
+    "启动Tela创作中台.bat": "4be55fee3164e3349e8d4164903e5d5960b35472a30aa2f8aceb08fcd043acae",
     "studio/STUDIO_LICENSE.txt": "453246c119200e7decb6057a303e2498ca7cfe54b63a70aab40ac340563978de",
-    "studio/bootstrap.sh": "ea4491cc3f6235740174d7ffa1409ffd195d5bd0c2c1088b27fd88e0d23a227a",
+    "studio/bootstrap.sh": "02500047dc03a3ebf7c4e8e54ed3b674ae8dc22f1f36e0b629d31997a364cbe4",
     "studio/core/integrity_guard.py": "77f83c88bf0c1004f9c110e61faa40db3a5fb2d874abc07971e66eafc30a3f2f",
-    "studio/updater.py": "968f55f0c9f643792b36f2fc77d130d3c4057b804334cb1f8a88be9116a712d4",
+    "studio/updater.py": "ceed3357399762edbe176897980a7af13e3d9fc9a26ed4b12b2782d1496acb5b",
     "studio/static/assets/author_avatar.png": "3aeb1fa2ab8f868ccc46f5db110ca041483a94676b14fcd44e012ba354a659fc",
-    "studio/static/index.html": "520dbfaa98d92d299a481f58f28d67da7307d04372ce30c2cfaf48b02f5dfebd",
+    "studio/static/index.html": "a65413b185cd8f5039f011326a44c95e7ab208ec133c6798cd89c3973fadf7e8",
     "studio/static/js/modals/anti-resale.js": "70f5046fcf16a6b5201e3d34c48502b06215ca5daf5a5ed37f64cf21b4a2e6e4",
-    "studio/static/js/main.js": "dcf9b812f57e80e66d020cc9d2c0c7cac4b2825c1d3e89991ddacce7a19c8a6e"
+    "studio/static/js/main.js": "b4ea663e51827b0074c179f1f9f006ac7fff8498c19b1b9ec1ab76f590115ea5"
   },
-  "signature_hex": "a0e7f9990e85f56650f0e8f93c508290198c1275805b694d9a2920264612dd0be90d95fb7a2b2437d0764d02dfa3efbcbb169f20c314d4bbb477ad6abcfa92a71d13956ccee4872f932a3bb33704d4d8056f063be937abfc0b05d33562e8dda2d4ba7f94e5af7be313d58d18fa69b7348a28b08a08cfe5c80ba10659e1cfd0b7e075bd52d62bd3f6c28bec0f63e3fd5b5e8ffb296318490b1208feddd4c5ccc05556fb7af1fe23bb0db5ac374978f2826b4f12114817d1c9e4a7d95ed73df7a3e632bf7e8e1bc4ba8d80b25fa57d6c9d67d7ad7f2c8880ef6f7f5e0ece87f5c96c86c7df9b28a5e74a80004f2267cf8c1206af9ae933459a2fd052589d57cf7c"
+  "signature_hex": "a8e98b96bc51f1aee4cf8e8f4864848dee147cd5016d97c8abd1df3a8fc5711fa636442710500e27a4024b40ba71db7c51b7791093610492e0e9c6ae0c5cb47b0093e1d748d217dff735afa5340c6251a24a9a220e1068ed689186dc9dde0436594054436295807534079a2989115dc9833c2b8f3ff5df05a9376097b55e20784c9dbdd99d3f477644bf65dfdbaef0a61fe68de75df834687423b9b48db6930e3a0e191faadda8ffcbe5d208cd72671c25785918cde3d6e5c25b138f0b14a03137e3d8de884e26e59f02a708b8ade5b2c5b73b715a19d2a118e909ea58402b4e19cc6d15ed700fda78d4c55d509316089e5a036c00829ad7f38a9a7e6698d034"
 }

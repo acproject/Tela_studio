@@ -232,6 +232,40 @@ class PresetWorkshopTests(unittest.TestCase):
         for overlay_key in ("p.attn_quant", "p.vae_dec_quant", "p.spark_reblock_reuse", "p.ref_cache"):
             self.assertIn(overlay_key, pq_src)
 
+    def test_auto_lora_never_crosses_ref2va_fl2va_roles_and_frontend_syncs(self):
+        from studio.compilers.specs_features import resolve_auto_checkpoint_and_lora
+        # Only FL2VA LoRAs installed while REF2VA checkpoint is needed -> must return 'none', NEVER cross-role FL2VA LoRA
+        fl_only_scan = {
+            "available_dit": [
+                {"filename": "minimax_h3_fl2va_pruned_int8_convrot.safetensors", "role": "fl2va", "precision": "int8"},
+                {"filename": "minimax_h3_ref2va_pruned_int8_convrot.safetensors", "role": "ref2va", "precision": "int8"},
+            ],
+            "available_loras": [
+                {"filename": "pika_h3_flex_fl2va_v1_bf16.safetensors", "role": "fl2va"},
+                {"filename": "pika_h3_flex_turbo_8step_hd_fl2va.safetensors", "role": "fl2va"},
+                {"filename": "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors", "role": "fl2va"},
+                {"filename": "minimax_h3_fl2v_turbo_4step_v0.1.safetensors", "role": "fl2va"},
+                {"filename": "anyflow2_h3_t2va_33b_4step_bf16.safetensors", "role": "fl2va"},
+            ],
+        }
+        with patch("studio.app.scan_models_directory", return_value=fl_only_scan):
+            for tok in ("auto_pika", "auto_pika_8step", "auto_lightx2v", "auto_lightx2v_4step", "auto_anyflow2"):
+                ckpt, lora = resolve_auto_checkpoint_and_lora("", "auto", tok, "ref2va")
+                self.assertIn("ref2va", ckpt.lower())
+                self.assertEqual(lora, "none", f"{tok} must not cross-assign FL2VA LoRA to REF2VA")
+
+        root = Path(__file__).resolve().parents[1]
+        pq_src = (root / "studio" / "static" / "js" / "workspaces" / "preflight-queue.js").read_text(encoding="utf-8")
+        mp_src = (root / "studio" / "static" / "js" / "components" / "media-prompt.js").read_text(encoding="utf-8")
+        sp_src = (root / "studio" / "static" / "js" / "components" / "shared-panels.js").read_text(encoding="utf-8")
+        sg_src = (root / "studio" / "static" / "js" / "components" / "stage-gallery.js").read_text(encoding="utf-8")
+        self.assertIn("l.role === 'any' || l.role === 'general'", pq_src)
+        self.assertIn("_findSameFamilyLoraForRole(rawLora, preferRole)", pq_src)
+        self.assertIn("if (sub === 'multiref' || sub === 'inpaint') return 'ref2va';", sp_src)
+        self.assertIn("invokeAction('_findSameFamilyLoraForRole', wantVidLora, vidRole)", sp_src)
+        self.assertIn("invokeAction('renderBeginnerPresetDocks');\n    invokeAction('schedulePreview', true);", mp_src)
+        self.assertNotIn("bwOnVideoMediaHandoff', 'standard'", sg_src)
+
 
 if __name__ == "__main__":
     unittest.main()

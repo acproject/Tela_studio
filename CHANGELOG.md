@@ -6,6 +6,66 @@ All notable changes to **Tela Studio** are documented in this file.
 
 ---
 
+## v0.5.9 (2026-12-24)
+
+### Infinite Canvas Upgraded to `v1.0.12`
+- **Built-in Infinite Canvas Synced to `v1.0.12` (thanks [@Alice414](https://github.com/Alice414))**:
+  - Pulled SHA-256 verified Infinite Canvas `v1.0.12` from `Alice414/tela-infinite-canvas` after security & Studio integration audits, preserving `resumeRunningNodes()` (Issue #87) and `flex-shrink` scroll hardening (Issue #88).
+  - Added **Free Canvas / Config Center dual mode**, **JSON preset import** (`.tela-preset.json` / bundle / ComfyUI workflow), and **missing model & LoRA red-text diagnostics** with a direct jump to Tela Model Manager.
+  - Foolproof mode now exposes only core generation controls (aspect, MP, duration, count, seed, seed mode); fixed zoom percentage display, `Ctrl+Z` undo, Config Center highlight cleanup on cancel, preset LoRA / Dual-Pass Pass-2 mapping, and batch node creation speed.
+  - Multi-image inpaint picker list, local mask save & auto-backfill, multi-select node alignment & grouping, and node title / group rename fixes.
+
+### Deep Reliability & Correctness Audit Fixes (16 Items + 7-Round Verification)
+- **Startup & Transactional Settings Persistence**:
+  - Fixed cold-start `NameError` (`apply_tela_bin_dir`) when a custom `tela_bin_dir` is saved; unified atomic config, process env, and Windows registry (`TELA_MODELS`) persistence with rollback across Settings, `/api/setup-comfyui`, `/api/setup-newbie`, and `/api/download-bundle`.
+- **Stage-2 Media Integrity & RelayVSR Chunking Protection**:
+  - Replaced `-shortest` with video-timeline audio capping so short audio tracks never truncate RelayVSR chunked video; added frame-accurate zero-overlap & custom-overlap chunk splitting with explicit 5% tail-tolerance logging and compiler-annotated standalone upscale detection (`pixel_upscale_meta`).
+  - Hardened Stage-2 output verification with actual decoded-frame & display-timestamp (PTS) coverage checks (VFR-safe; intercepts faststart-truncated MP4s and dropped leading keyframes) and per-track multi-audio validation aligned to the chunked video-duration intersection (preventing false rejection when source audio exceeds video length on legacy chunked engines while rejecting real truncation/dropped tracks).
+  - Preserves completed Stage-1 outputs under collision-free `*_stage1_saved.mp4` paths on Stage-2 failure, unverified probe, or manual cancellation, with distinct status badges and direct History view / send-to-upscale actions.
+- **Queue Concurrency, Auto-Shutdown & Batch Seed Fidelity**:
+  - Decoupled worker completion from task-history persistence and locked worker handoff/cleanup so history I/O errors or thread exit races can never stall or overlap serial queue execution.
+  - Separated "disable future auto-shutdown" from "cancel active OS shutdown" with visible failure/retry prompts when OS cancellation fails, and saved per-item incrementing batch seeds for accurate History reruns.
+- **Preflight Isolation, Parameter Replay & UI Polish**:
+  - Froze task/mode/payload epochs during preflight so switching workspaces mid-check cancels stale submissions; fixed Storyboard global reference/audio replay (`shotsRefs`) and full-parameter replay for ReFrame outpaint/erase, Dual-Pass (steps/knots/split step), SeedVR2 vs RelayVSR upscaler slots, and RelayVSR chunk settings across Pro and Beginner modes.
+  - Fixed `#` and space handling in task output URLs and Canvas asset export; fixed Image Inpaint mask editor modal visibility (`.mask`), stale Upscale input thumbnails, out-of-order History filter responses, Beginner ReFrame aspect summary sync, and 1280×720 hardware dock auto-collapse.
+
+---
+
+## v0.5.8 (2026-12-23)
+
+### Native Video Outpaint (ReFrame), Dual-Pass Handoff & Preset Workshop
+- **Clean-Room Video Outpaint (ReFrame) & Local Erase/Replace Rescue**:
+  - Added a dedicated **ReFrame** workspace supporting multi-aspect outpainting (16:9 / 9:16 / 1:1 / 21:9, etc.), free canvas offsets, local mask erase/replace rescue, automatic 32px alignment, and on-demand `H3-ReFrame` LoRA downloads via ModelScope / HuggingFace.
+- **Same-Resolution Dual-Pass Handoff**:
+  - Added native same-resolution handoff from Pass 1 (`--stop-after-step`) into Pass 2 (`--canvas` + `--resume-step`), and wired ReFrame hooks & preset import/export enhancements into Preset Workshop.
+
+### Multi-Image AI Prompt Expansion Fix & `tela v0.5.26` Adaptation
+- **Full-Stack Multi-Image AI Expansion Fix + Doubao & WorkBuddy Local AI Agents**:
+  - Fixed AI prompt expansion reading only Reference Image 1 across local AI Agents, OpenAI-compatible APIs, and Infinite Canvas, so every reference image plus first/last frames participate together.
+  - Added **Doubao (`doubao` CLI)** auto-discovery and short/long/multi-image `prompt.txt` adapter, and expanded **WorkBuddy / CodeBuddy** (`workbuddy` / `codebuddy` / `cbc`) paths, `~/.codebuddy` / `~/Doubao` desktop hints, and CLI `install_hint` guidance.
+- **`sfumato-ai/tela v0.5.26` Baseline & Manual Kernel Directory (`tela_bin_dir`)**:
+  - Updated `BEST_TELA_VERSION` to `"0.5.26"`; added a Settings control to manually point Studio at a custom local `tela` folder (with native folder browse, reset to built-in `bin/`, and hot-reload that preserves built-in FFmpeg discovery).
+
+### Unified Native Save As & Reveal File
+- **Stage, Lightbox & History Save/Reveal**:
+  - Connected Stage (Video / Image / Swap / ReFrame), Beginner Lightbox, and Task History to native OS **Save As** (`/api/media/save-as`) and file-manager **Reveal** (`/api/media/reveal`) dialogs, with automatic browser attachment download fallback (`/api/media/download`) for LAN/headless sessions and fixed URL encoding for filenames containing `#` or spaces.
+
+### Community Issue Fixes & Frontend Slimming
+- **Storyboard Single-Shot Reference Preservation ([Issue #99](https://github.com/panxxpan/Tela-H3-Studio/issues/99), thanks [@LQRIDGE](https://github.com/LQRIDGE))**:
+  - Fixed single-shot Storyboard rendering dropping per-shot references (`sh.ref`) and global references (`shotsRefs`), and added `ref ×N` badges on shot cards.
+- **RelayVSR Native `O(1)` Streaming Bypass & Chunk Controls ([Issue #97](https://github.com/panxxpan/Tela-H3-Studio/issues/97), thanks [@Ehustein](https://github.com/Ehustein))**:
+  - Automatically routes RelayVSR directly through native `O(1)` streaming on `tela >= 0.5.26` (zero seam flicker), and adds chunk mode (`auto` / `custom` / `off`), chunk duration, and `0–24` overlap frame trimming controls.
+- **Visual Inpaint Mask Brush Editor ([Issue #60](https://github.com/panxxpan/Tela-H3-Studio/issues/60), thanks [@aije](https://github.com/aije))**:
+  - Added an interactive brush / rectangle / eraser / undo / invert / clear / upload mask editor modal for Image Inpaint mode.
+- **4-bit Text Guard Message Fix & Host RAM Risk Warning ([Issue #96](https://github.com/panxxpan/Tela-H3-Studio/issues/96), thanks [@gensou747](https://github.com/gensou747))**:
+  - Fixed `commit_tight` erroneously suggesting `text=int4` when 4-bit text encoding is already enabled, and added a preflight warning when custom host RAM budgets approach physical RAM (Windows TDR risk).
+- **GTX 10 / Pascal `sm_61` Unsupported Banner ([Issue #98](https://github.com/panxxpan/Tela-H3-Studio/issues/98), thanks [@Douglas198196](https://github.com/Douglas198196))**:
+  - Added a prominent top-bar banner for unsupported legacy GPUs (GTX 10 / Pascal `sm_61`) and explicit requirements notes in English and Chinese docs.
+- **18-Module Frontend Split, Preset Center IO Fix & Upstream Notice Files**:
+  - Split `video-storyboard.js`, `task-drawer.js`, and `preset-workshop-io.js` keeping all 18 frontend modules under 1,800 lines; added the static `preset-workshop-io.js` import in `main.js` plus a permanent browser-reachability guard (restoring Preset Center Import/Export/Apply and Pro preset bars); added 4-segment hotfix semver support in updaters; and added `LICENSE.LGPL-2.1` and `THIRD_PARTY_NOTICES.txt`.
+
+---
+
 ## v0.5.7 (2026-12-20)
 
 ### Experimental Preset Center & Guided Beginner Mode Redesign

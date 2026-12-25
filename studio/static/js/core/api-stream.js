@@ -638,7 +638,7 @@ export async function cancelTask() {
 }
 
 export function renderAutoShutdownUi() {
-  const snap = autoShutdownSnap || { enabled: false, delay_sec: 180, countdown_active: false, remaining_sec: 0, shutdown_at_epoch: null };
+  const snap = autoShutdownSnap || { enabled: false, delay_sec: 180, countdown_active: false, remaining_sec: 0, shutdown_at_epoch: null, cancel_failed: false, command_error: '' };
   const cfg = appStatus?.config || {};
   const chkSound = document.getElementById('chkQueueNotifySound');
   if (chkSound) chkSound.checked = cfg.queue_notify_sound !== false;
@@ -658,7 +658,9 @@ export function renderAutoShutdownUi() {
   }
   const hint = document.getElementById('tdAutoShutdownHint');
   if (hint) {
-    if (snap.countdown_active) {
+    if (snap.cancel_failed) {
+      hint.textContent = '撤销失败 · 待重试';
+    } else if (snap.countdown_active) {
       hint.textContent = `${rem}s`;
     } else if (snap.enabled) {
       const mins = Math.max(1, Math.round((Number(snap.delay_sec) || 180) / 60));
@@ -667,11 +669,20 @@ export function renderAutoShutdownUi() {
       hint.textContent = '';
     }
   }
+  const showBanner = !!(snap.countdown_active || snap.cancel_failed);
   const banner = document.getElementById('autoShutdownBanner');
   const bannerTxt = document.getElementById('autoShutdownBannerTxt');
-  if (banner) banner.classList?.toggle('hidden', !snap.countdown_active);
-  if (bannerTxt && snap.countdown_active) {
-    bannerTxt.textContent = `⚠️ 队列任务已完成，系统将在 ${rem} 秒后自动关机`;
+  if (banner) banner.classList?.toggle('hidden', !showBanner);
+  if (banner && typeof banner.querySelector === 'function') {
+    const btn = banner.querySelector('button');
+    if (btn) btn.textContent = snap.cancel_failed ? '重试取消关机' : '立即取消关机';
+  }
+  if (bannerTxt && showBanner) {
+    if (snap.cancel_failed) {
+      bannerTxt.textContent = `⚠️ 撤销系统关机失败（${snap.command_error || '系统拒绝撤销'}），系统仍可能在 ${rem} 秒后关机！请点击重试或手动执行 shutdown /a`;
+    } else {
+      bannerTxt.textContent = `⚠️ 队列任务已完成，系统将在 ${rem} 秒后自动关机`;
+    }
   }
 }
 
@@ -684,11 +695,16 @@ export function applyAutoShutdownSnapshot(snap) {
     remaining_sec: Math.max(0, Number(snap.remaining_sec) || 0),
     shutdown_at_epoch: snap.shutdown_at_epoch ?? null,
     reason: String(snap.reason || ''),
+    cancel_failed: !!snap.cancel_failed,
+    command_error: String(snap.command_error || ''),
+    schedule_error: String(snap.schedule_error || ''),
+    cancel_error: String(snap.cancel_error || ''),
   };
-  if (autoShutdownSnap.countdown_active && typeof setInterval === 'function') {
+  const needTick = !!(autoShutdownSnap.countdown_active || autoShutdownSnap.cancel_failed);
+  if (needTick && typeof setInterval === 'function') {
     if (!_autoShutdownTimer) {
       _autoShutdownTimer = setInterval(() => {
-        if (!autoShutdownSnap?.countdown_active) {
+        if (!autoShutdownSnap?.countdown_active && !autoShutdownSnap?.cancel_failed) {
           clearInterval(_autoShutdownTimer);
           _autoShutdownTimer = null;
         }
@@ -745,8 +761,17 @@ export async function toggleAutoShutdown(enabled) {
       method: 'POST',
       body: JSON.stringify({ enabled: !!enabled, delay_sec: delaySec }),
     });
-    applyAutoShutdownSnapshot(res?.auto_shutdown || res || { enabled: !!enabled, delay_sec: delaySec, countdown_active: false, remaining_sec: 0 });
-    toast(enabled ? '已开启完成后自动关机' : '已关闭完成后自动关机');
+    const nextSnap = res?.auto_shutdown || res || { enabled: !!enabled, delay_sec: delaySec, countdown_active: false, remaining_sec: 0 };
+    applyAutoShutdownSnapshot(nextSnap);
+    if (res?.ok === false) {
+      if (!enabled && nextSnap?.cancel_failed) {
+        toast(`已关闭未来自动关机，但撤销当前系统关机失败：${res?.error || nextSnap?.cancel_error || nextSnap?.command_error || '请点击重试取消'}`);
+      } else {
+        toast(`${enabled ? '开启' : '关闭'}自动关机设置失败：${res?.error || nextSnap?.command_error || '请重试'}`);
+      }
+    } else {
+      toast(enabled ? '已开启完成后自动关机' : '已关闭完成后自动关机');
+    }
   } catch (err) {
     toast(err.message || '设置失败');
     renderAutoShutdownUi();
@@ -762,7 +787,11 @@ export async function changeAutoShutdownDelay(val) {
         method: 'POST',
         body: JSON.stringify({ enabled: true, delay_sec: delaySec }),
       });
-      applyAutoShutdownSnapshot(res?.auto_shutdown || res);
+      const nextSnap = res?.auto_shutdown || res;
+      applyAutoShutdownSnapshot(nextSnap);
+      if (res?.ok === false) {
+        toast(`更新关机倒计时失败：${res?.error || nextSnap?.command_error || '请重试'}`);
+      }
     } catch (err) {
       toast(err.message || '设置失败');
     }
@@ -777,8 +806,18 @@ export async function cancelAutoShutdown() {
       method: 'POST',
       body: JSON.stringify({ disable: true }),
     });
-    applyAutoShutdownSnapshot(res?.auto_shutdown || { ...(autoShutdownSnap || {}), enabled: false, countdown_active: false, remaining_sec: 0 });
-    toast('已取消关机');
+    const hasSnap = !!(res?.auto_shutdown && typeof res.auto_shutdown === 'object');
+    const failed = !!(res?.ok === false || res?.auto_shutdown?.cancel_failed || res?.auto_shutdown?.countdown_active);
+    if (hasSnap) {
+      applyAutoShutdownSnapshot(res.auto_shutdown);
+    } else if (!failed) {
+      applyAutoShutdownSnapshot({ ...(autoShutdownSnap || {}), enabled: false, countdown_active: false, remaining_sec: 0, cancel_failed: false, command_error: '' });
+    }
+    if (failed) {
+      toast(`取消关机失败，系统关机计划可能仍有效：${res?.error || res?.auto_shutdown?.command_error || '请重试'}`);
+    } else {
+      toast('已取消关机');
+    }
   } catch (err) {
     toast(err.message || '取消失败');
   }

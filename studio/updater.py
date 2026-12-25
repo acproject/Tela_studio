@@ -124,7 +124,7 @@ EXCLUDED_SUFFIXES: frozenset[str] = frozenset({
 })
 
 SHA256_RE = re.compile(r"\b([0-9a-fA-F]{64})\b")
-BACKUP_NAME_RE = re.compile(r"^backup_v([0-9]+\.[0-9]+\.[0-9]+)_(\d{8}_\d{6})\.zip$")
+BACKUP_NAME_RE = re.compile(r"^backup_v([0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?)_(\d{8}_\d{6})\.zip$")
 
 
 # ==============================================================================
@@ -145,11 +145,13 @@ def get_update_paths(root_dir: Path) -> dict[str, Path]:
     }
 
 
-def parse_semver(ver: str) -> tuple[int, int, int] | None:
-    m = re.search(r"(\d+)\.(\d+)\.(\d+)", ver or "")
+def parse_semver(ver: str) -> tuple[int, ...] | None:
+    m = re.search(r"(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?", ver or "")
     if not m:
         return None
-    return (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    rev = int(m.group(4)) if m.group(4) is not None else 0
+    return (major, minor, patch, rev) if rev > 0 else (major, minor, patch)
 
 
 def compare_versions(a: str, b: str) -> int | None:

@@ -135,11 +135,13 @@ def _proxies() -> dict[str, str] | None:
     return _detect_system_proxy()
 
 
-def _parse_semver(version: str) -> tuple[int, int, int] | None:
-    match = re.search(r"(\d+)\.(\d+)\.(\d+)", version or "")
+def _parse_semver(version: str) -> tuple[int, ...] | None:
+    match = re.search(r"(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?", version or "")
     if not match:
         return None
-    return (int(match.group(1)), int(match.group(2)), int(match.group(3)))
+    major, minor, patch = int(match.group(1)), int(match.group(2)), int(match.group(3))
+    rev = int(match.group(4)) if match.group(4) is not None else 0
+    return (major, minor, patch, rev) if rev > 0 else (major, minor, patch)
 
 
 def _compare(a: str, b: str) -> int | None:

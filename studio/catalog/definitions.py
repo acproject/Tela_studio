@@ -444,6 +444,22 @@ MODEL_CATALOG: list[dict[str, Any]] = [
         "hf_path": "loras/pika_h3_flex_ref2va_v1_bf16.safetensors",
     },
     {
+        "id": "lora_reframe_h3_v1",
+        "name": "ReFrameVideo 视频扩画幅与局部救片 LoRA (Ref2VA)",
+        "category": "loras",
+        "filename": "ReFrameVideo-H3-LoRA-v1.safetensors",
+        "alt_filenames": [],
+        "size_gb": 0.56,
+        "group": "lora",
+        "role": "ref2va",
+        "badge": "扩画幅/救片",
+        "desc": "MiniMax-H3 Ref2VA 扩画幅与局部去杂物专用 LoRA（需叠挂 Pika Ref2VA 6步加速，遵循 MiniMax H3 Community License；真人写实/稳机位慢推摇效果最佳）。",
+        "ms_repo": "VoidEclipseAI/ReFrameVideo-LoRA",
+        "ms_path": "ReFrameVideo-H3-LoRA-v1.safetensors",
+        "hf_repo": "VoidEclipseAI/MiniMax-H3-ReFrame-VideoInpainting-LoRA",
+        "hf_path": "ReFrameVideo-H3-LoRA-v1.safetensors",
+    },
+    {
         "id": "lora_lightx2v_fl2va_8step",
         "name": "LightX2V 8 步文生/首尾帧加速 LoRA (官方首推)",
         "category": "loras",
@@ -808,6 +824,7 @@ H3_FILENAME_HINTS = (
     "omniref",
     "taomate",
     "refvsr",
+    "reframe",
 )
 
 LEGAL_TELA_LORA_SUFFIXES = (
@@ -845,7 +862,7 @@ def build_bundle_model_ids(precision: str, playstyles: list[str], gpu_cc: int = 
         "upscale_seedvr2_3b",
         "upscale_seedvr2_7b",
     }
-    addon_playstyles = chosen & {"latent_upscaler", "latent_upscaler_lms", "controlnet_v2"}
+    addon_playstyles = chosen & {"latent_upscaler", "latent_upscaler_lms", "controlnet_v2", "reframe"}
     if not base_playstyles and not upscale_playstyles and not addon_playstyles:
         base_playstyles = {"swap"}
 
@@ -902,6 +919,8 @@ def build_bundle_model_ids(precision: str, playstyles: list[str], gpu_cc: int = 
         ids.append("latent_upscaler_lms_v01")
     if "controlnet_v2" in addon_playstyles:
         ids.append("controlnet_union_v2_int8")
+    if "reframe" in addon_playstyles:
+        ids.extend(["lora_reframe_h3_v1", "lora_pika_ref2va_6step"])
 
     # Deduplicate preserving order
     seen: set[str] = set()

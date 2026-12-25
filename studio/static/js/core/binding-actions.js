@@ -392,14 +392,39 @@ export function toggleHwDock() {
   setHwDockCollapsed(!(dock && dock.classList?.contains('collapsed')), true);
 }
 
+function _hwDockAutoCollapseNeeded() {
+  if (typeof window === 'undefined') return false;
+  const vw = Number(window.innerWidth || 0);
+  if (vw <= 0) return false;
+  if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
+    const view = document.querySelector('#beginnerView:not(.hidden), #proView:not(.hidden)');
+    if (view && typeof view.getBoundingClientRect === 'function') {
+      const rect = view.getBoundingClientRect();
+      if (rect && rect.width > 0) {
+        return (vw - rect.right) < 264;
+      }
+    }
+  }
+  return vw < 1840;
+}
+
 export function initHwDock() {
   let saved = null;
   try { saved = localStorage.getItem(HW_DOCK_STORAGE_KEY); } catch {}
   if (saved === '1' || saved === '0') {
     setHwDockCollapsed(saved === '1', false);
   } else {
-    const narrow = typeof window !== 'undefined' && Number(window.innerWidth || 0) > 0 && window.innerWidth < 1200;
-    setHwDockCollapsed(narrow, false);
+    setHwDockCollapsed(_hwDockAutoCollapseNeeded(), false);
+  }
+  if (typeof window !== 'undefined' && !window._hwDockResizeBound && typeof window.addEventListener === 'function') {
+    window._hwDockResizeBound = true;
+    window.addEventListener('resize', () => {
+      let pref = null;
+      try { pref = localStorage.getItem(HW_DOCK_STORAGE_KEY); } catch {}
+      if (pref !== '1' && pref !== '0') {
+        setHwDockCollapsed(_hwDockAutoCollapseNeeded(), false);
+      }
+    });
   }
 }
 

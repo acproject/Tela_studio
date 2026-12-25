@@ -36,7 +36,7 @@ from studio.core.context import (
     no_window_flags,
     tela_working_dir,
 )
-from studio.core.hardware_doctor import inject_nvidia_cuda_paths
+from studio.core.hardware_doctor import find_tool, inject_nvidia_cuda_paths
 
 
 def fmt_elapsed(sec: float) -> str:
@@ -409,6 +409,7 @@ class TaskManager:
         self.log(f"▶ 开始任务：{title} (类型={kind})")
         self.log(f"[调试信息] Python={sys.executable} | 工作目录={app_attr('ROOT_DIR', ROOT_DIR)}")
         status = "done"
+        preserved_s1: dict[str, Any] | None = None
         try:
             res = target_fn(*target_args)
             if self.cancel_flag:
@@ -424,10 +425,16 @@ class TaskManager:
         except RuntimeError as exc:
             status = "canceled" if self.cancel_flag else "failed"
             self.last_error = "任务已手动取消" if self.cancel_flag else str(exc)
+            ps1 = getattr(exc, "preserved_stage1", None)
+            if isinstance(ps1, dict):
+                preserved_s1 = dict(ps1)
             self.log(f"❌ 任务未完成：{self.last_error}")
         except Exception as exc:
             status = "canceled" if self.cancel_flag else "failed"
             self.last_error = "任务已手动取消" if self.cancel_flag else str(exc)
+            ps1 = getattr(exc, "preserved_stage1", None)
+            if isinstance(ps1, dict):
+                preserved_s1 = dict(ps1)
             self.log(f"❌ 程序内部异常：{self.last_error}")
             for tb_line in traceback.format_exc().splitlines():
                 if tb_line.strip():
@@ -443,7 +450,7 @@ class TaskManager:
                     self.progress_text = f"总耗时 {elapsed_text} · 已中止"
                 else:
                     self.progress_text = f"总耗时 {elapsed_text}"
-        return {
+        out_payload: dict[str, Any] = {
             "status": status,
             "result": self.last_result,
             "error": self.last_error,
@@ -451,6 +458,9 @@ class TaskManager:
             "elapsed_text": fmt_elapsed(self.elapsed_sec),
             "progress_text": self.progress_text,
         }
+        if preserved_s1:
+            out_payload["preserved_stage1"] = preserved_s1
+        return out_payload
 
     def start_task(self, task_type: str, title: str, target_fn, *args) -> None:
         """Exclusive entry point for system maintenance tasks (env_fix / download / quantize / update)."""
@@ -575,6 +585,36 @@ class TaskManager:
                     merged_env.pop(k, None)
                 else:
                     merged_env[k] = v
+
+        if cmd0_name in ("tela", "tela.exe"):
+            find_fn = app_attr("find_tool", find_tool)
+            media_dirs: list[str] = []
+            for tool_name, env_key in (("ffmpeg", "TELA_FFMPEG"), ("ffprobe", "TELA_FFPROBE")):
+                resolved = ""
+                try:
+                    resolved = str(find_fn(tool_name) or "").strip()
+                except Exception:
+                    resolved = ""
+                if not resolved:
+                    continue
+                if not merged_env.get(env_key):
+                    merged_env[env_key] = resolved
+                parent_dir = str(Path(resolved).parent)
+                if parent_dir:
+                    media_dirs.append(parent_dir)
+            if media_dirs:
+                cur_parts = [p for p in merged_env.get("PATH", "").split(os_mod.pathsep) if p]
+                is_nt = getattr(os_mod, "name", os.name) == "nt"
+                norm = (lambda s: s.rstrip("\\/").lower()) if is_nt else (lambda s: s.rstrip("/"))
+                existing = {norm(p) for p in cur_parts}
+                prepend: list[str] = []
+                for d in media_dirs:
+                    nd = norm(d)
+                    if nd and nd not in existing:
+                        existing.add(nd)
+                        prepend.append(d)
+                if prepend:
+                    merged_env["PATH"] = os_mod.pathsep.join(prepend + cur_parts)
 
         stage_fn = app_attr("_stage_tela_cmd_for_windows")
         if stage_fn is None:

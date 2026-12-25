@@ -115,56 +115,93 @@ def resolve_auto_checkpoint_and_lora(
 
     ckpt_role = infer_ckpt_role(final_ckpt)
     role_want = "fl2va" if ckpt_role == "fl2va" else ("ref2va" if ckpt_role == "ref2va" else ("fl2va" if "fl2va" in final_ckpt.lower() else "ref2va"))
+    final_lora = resolve_lora_for_role(
+        loras,
+        requested_lora,
+        role_want,
+        ckpt_name=final_ckpt,
+        prefer_role=prefer_role,
+        allow_same_family_role_map=allow_same_family_role_map,
+    )
+    return final_ckpt, final_lora
 
+
+def resolve_lora_for_role(
+    loras: list[dict[str, Any]],
+    requested_lora: str,
+    role_want: str,
+    *,
+    ckpt_name: str = "",
+    prefer_role: str = "",
+    allow_same_family_role_map: bool = False,
+) -> str:
+    """Resolves a LoRA alias (auto_*, auto) or explicit filename against a target checkpoint role."""
     req_lora = (requested_lora or "auto").strip()
+    role_ok = lambda l: (l.get("role") or "") in (role_want, "any", "general", "")
     if req_lora == "auto_lightx2v":
         if role_want == "ref2va":
             matched = next((l["filename"] for l in loras if "ref2v_turbo_8step" in l["filename"].lower()), "")
             if not matched:
                 matched = next((l["filename"] for l in loras if l["role"] == "ref2va" and infer_lora_family(l["filename"]) == "lightx2v"), "")
-            if not matched:
-                matched = next((l["filename"] for l in loras if "fl2v_turbo_8step" in l["filename"].lower()), "")
         else:
             matched = next((l["filename"] for l in loras if "fl2v_turbo_8step" in l["filename"].lower()), "")
+            if not matched:
+                matched = next((l["filename"] for l in loras if l["role"] == "fl2va" and infer_lora_family(l["filename"]) == "lightx2v"), "")
         if not matched:
             matched = next((l["filename"] for l in loras if l["role"] == role_want and is_accel_lora(l["filename"])), "")
-        if not matched:
-            matched = next((l["filename"] for l in loras if l["role"] == "fl2va" and is_accel_lora(l["filename"])), "")
-        final_lora = matched or "none"
-    elif req_lora == "auto_lightx2v_4step":
+        return matched or "none"
+    if req_lora == "auto_lightx2v_4step":
         matched = next(
             (l["filename"] for l in loras if "4step" in l["filename"].lower() and ("lightx2v" in l["filename"].lower() or "turbo" in l["filename"].lower()) and l["role"] == role_want),
             "",
         )
         if not matched:
             matched = next(
-                (l["filename"] for l in loras if "4step" in l["filename"].lower() and ("lightx2v" in l["filename"].lower() or "turbo" in l["filename"].lower())),
+                (l["filename"] for l in loras if "4step" in l["filename"].lower() and ("lightx2v" in l["filename"].lower() or "turbo" in l["filename"].lower()) and role_ok(l)),
                 "",
             )
         if not matched:
             matched = next((l["filename"] for l in loras if ("ref2v_turbo_8step" if role_want == "ref2va" else "fl2v_turbo_8step") in l["filename"].lower()), "")
         if not matched:
-            matched = next((l["filename"] for l in loras if "fl2v_turbo_8step" in l["filename"].lower()), "")
-        final_lora = matched or "none"
-    elif req_lora == "auto_anyflow2":
+            matched = next((l["filename"] for l in loras if l["role"] == role_want and is_accel_lora(l["filename"])), "")
+        return matched or "none"
+    if req_lora == "auto_anyflow2":
         matched = next(
             (l["filename"] for l in loras if "anyflow" in l["filename"].lower() and l["role"] == role_want),
             "",
         )
         if not matched:
-            matched = next((l["filename"] for l in loras if "anyflow" in l["filename"].lower()), "")
-        final_lora = matched or "none"
-    elif req_lora == "auto_pika_8step":
+            matched = next((l["filename"] for l in loras if "anyflow" in l["filename"].lower() and role_ok(l)), "")
+        return matched or "none"
+    if req_lora == "auto_dmad_8step":
+        matched = next(
+            (l["filename"] for l in loras if "dmad" in l["filename"].lower() and "8step" in l["filename"].lower() and role_ok(l)),
+            "",
+        )
+        if not matched:
+            matched = next((l["filename"] for l in loras if "dmad" in l["filename"].lower() and role_ok(l)), "")
+        return matched or "none"
+    if req_lora == "auto_dmad_4step":
+        matched = next(
+            (l["filename"] for l in loras if "dmad" in l["filename"].lower() and "4step" in l["filename"].lower() and role_ok(l)),
+            "",
+        )
+        if not matched:
+            matched = next((l["filename"] for l in loras if "dmad" in l["filename"].lower() and role_ok(l)), "")
+        return matched or "none"
+    if req_lora == "auto_pika_8step":
         matched = next(
             (l["filename"] for l in loras if "pika" in l["filename"].lower() and "8step" in l["filename"].lower() and l["role"] == role_want),
             "",
         )
         if not matched:
-            matched = next((l["filename"] for l in loras if "pika" in l["filename"].lower() and "8step" in l["filename"].lower()), "")
+            matched = next((l["filename"] for l in loras if "pika" in l["filename"].lower() and "8step" in l["filename"].lower() and role_ok(l)), "")
         if not matched:
             matched = next((l["filename"] for l in loras if "pika" in l["filename"].lower() and l["role"] == role_want), "")
-        final_lora = matched or "none"
-    elif req_lora == "auto_pika":
+        if not matched:
+            matched = next((l["filename"] for l in loras if "pika" in l["filename"].lower() and role_ok(l)), "")
+        return matched or "none"
+    if req_lora == "auto_pika":
         matched = next(
             (l["filename"] for l in loras if "pika" in l["filename"].lower() and "8step" not in l["filename"].lower() and l["role"] == role_want),
             "",
@@ -175,60 +212,58 @@ def resolve_auto_checkpoint_and_lora(
                 "",
             )
         if not matched:
+            matched = next((l["filename"] for l in loras if "pika" in l["filename"].lower() and role_ok(l)), "")
+        if not matched:
             matched = next((l["filename"] for l in loras if l["role"] == role_want and is_accel_lora(l["filename"])), "")
-        final_lora = matched or "none"
-    elif not req_lora or req_lora == "auto":
-        ckpt_low = final_ckpt.lower()
+        return matched or "none"
+    if not req_lora or req_lora == "auto":
+        ckpt_low = (ckpt_name or "").lower()
         if "image" in ckpt_low:
-            final_lora = "none"
-        elif ckpt_role == "fl2va":
+            return "none"
+        if role_want == "fl2va":
             matched = next((l["filename"] for l in loras if "fl2v_turbo_8step" in l["filename"].lower()), "")
             if not matched:
                 matched = next((l["filename"] for l in loras if l["role"] == "fl2va" and is_accel_lora(l["filename"])), "")
-            final_lora = matched or "none"
-        else:
-            if prefer_role == "fl2va" and not allow_same_family_role_map and "hybrid" not in ckpt_low:
-                final_lora = "none"
+            return matched or "none"
+        if prefer_role == "fl2va" and not allow_same_family_role_map and "hybrid" not in ckpt_low:
+            return "none"
+        matched = next((l["filename"] for l in loras if "ref2v_turbo_8step" in l["filename"].lower()), "")
+        if not matched:
+            matched = next((l["filename"] for l in loras if l["role"] == "ref2va" and is_accel_lora(l["filename"])), "")
+        return matched or "none"
+    final_lora = req_lora
+    if allow_same_family_role_map and role_want in ("fl2va", "ref2va"):
+        l_role = infer_lora_role(req_lora)
+        l_fam = infer_lora_family(req_lora)
+        if l_role in ("fl2va", "ref2va") and l_role != role_want and l_fam in ("pika", "pika_8step", "anyflow2", "lightx2v"):
+            if l_fam == "lightx2v":
+                step_tag = "4step" if "4step" in req_lora.lower() else "8step"
+                mapped = next(
+                    (
+                        l["filename"]
+                        for l in loras
+                        if step_tag in l["filename"].lower()
+                        and l["role"] == role_want
+                        and infer_lora_family(l["filename"]) == "lightx2v"
+                    ),
+                    "",
+                )
+                if not mapped:
+                    mapped = next(
+                        (l["filename"] for l in loras if l["role"] == role_want and infer_lora_family(l["filename"]) == "lightx2v"),
+                        "",
+                    )
             else:
-                matched = next((l["filename"] for l in loras if "ref2v_turbo_8step" in l["filename"].lower()), "")
-                if not matched:
-                    matched = next((l["filename"] for l in loras if l["role"] == "ref2va" and is_accel_lora(l["filename"])), "")
-                final_lora = matched or "none"
-    else:
-        final_lora = req_lora
-        if allow_same_family_role_map and role_want in ("fl2va", "ref2va"):
-            l_role = infer_lora_role(req_lora)
-            l_fam = infer_lora_family(req_lora)
-            if l_role in ("fl2va", "ref2va") and l_role != role_want and l_fam in ("pika", "pika_8step", "anyflow2", "lightx2v"):
-                if l_fam == "lightx2v":
-                    step_tag = "4step" if "4step" in req_lora.lower() else "8step"
-                    mapped = next(
-                        (
-                            l["filename"]
-                            for l in loras
-                            if step_tag in l["filename"].lower()
-                            and l["role"] == role_want
-                            and infer_lora_family(l["filename"]) == "lightx2v"
-                        ),
-                        "",
-                    )
-                    if not mapped:
-                        mapped = next(
-                            (l["filename"] for l in loras if l["role"] == role_want and infer_lora_family(l["filename"]) == "lightx2v"),
-                            "",
-                        )
-                else:
-                    fam_kw = "anyflow" if l_fam == "anyflow2" else ("8step" if l_fam == "pika_8step" else "pika")
-                    mapped = next(
-                        (l["filename"] for l in loras if fam_kw in l["filename"].lower() and l["role"] == role_want and infer_lora_family(l["filename"]) == l_fam),
-                        "",
-                    )
-                    if not mapped and l_fam == "pika":
-                        mapped = next((l["filename"] for l in loras if "pika" in l["filename"].lower() and l["role"] == role_want), "")
-                if mapped:
-                    final_lora = mapped
-
-    return final_ckpt, final_lora
+                fam_kw = "anyflow" if l_fam == "anyflow2" else ("8step" if l_fam == "pika_8step" else "pika")
+                mapped = next(
+                    (l["filename"] for l in loras if fam_kw in l["filename"].lower() and l["role"] == role_want and infer_lora_family(l["filename"]) == l_fam),
+                    "",
+                )
+                if not mapped and l_fam == "pika":
+                    mapped = next((l["filename"] for l in loras if "pika" in l["filename"].lower() and l["role"] == role_want), "")
+            if mapped:
+                final_lora = mapped
+    return final_lora
 
 
 def _resolve_nested_catalog_vae(scan: dict[str, Any], cat_id: str, models_dir: str) -> str:

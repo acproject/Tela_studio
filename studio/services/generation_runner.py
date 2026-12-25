@@ -6,6 +6,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import datetime
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -14,6 +15,7 @@ import shutil
 import subprocess
 import sys
 from typing import Any, Callable
+from urllib.parse import quote
 import uuid
 
 from fastapi import HTTPException
@@ -291,6 +293,9 @@ def _stage_tela_cmd_for_windows(cmd: list[str]) -> tuple[list[str], list[Path]]:
         elif flag == "--controlnet":
             out[i + 1] = stage_colon(val, staged_files, prefix="cn")
             i += 2
+        elif flag == "--lora":
+            out[i + 1] = stage_colon(val, staged_files, prefix="lora")
+            i += 2
         elif flag == "--latent-upscaler":
             out[i + 1] = stage_colon(val, staged_files, prefix="lup")
             i += 2
@@ -562,7 +567,9 @@ def _resolve_worker_output_target(folder: str, out_name: str, auto_name: str, ex
     sub_root = out_dir / folder
     out_path = resolve_out_path(sub_root, out_name, auto_name, ext)
     out_rel = out_path.resolve().relative_to(sub_root.resolve()).as_posix()
-    out_url = outputs_url(out_path, out_dir) or f"/outputs/{folder}/{out_rel}"
+    out_url = outputs_url(out_path, out_dir) or (
+        f"/outputs/{quote(folder, safe='')}/" + "/".join(quote(seg, safe="") for seg in out_rel.split("/"))
+    )
     return out_path, out_rel, out_url
 
 
@@ -579,33 +586,720 @@ _RELAYVSR_AUTO_CHUNK_THRESHOLD_SEC = 45.0
 _RELAYVSR_DEFAULT_CHUNK_SEC = 30.0
 
 
-def _locate_relayvsr_io_indices(cmd: list[str]) -> tuple[bool, int, int]:
-    """Detects a `tela upscale` RelayVSR invocation and returns `(is_relay, in_val_idx, out_val_idx)`."""
-    if not cmd or "upscale" not in cmd[:4]:
+_GENERATION_RENDER_FLAGS: frozenset[str] = frozenset(
+    {
+        "--checkpoint",
+        "-c",
+        "--model",
+        "-m",
+        "--prompt",
+        "-p",
+        "--prompt-file",
+        "--frames",
+        "-f",
+        "--seconds",
+        "--duration",
+        "--steps",
+        "--cfg",
+        "--sampler",
+        "--knots",
+        "--ref",
+        "--first-frame",
+        "--last-frame",
+        "--inpaint",
+        "--mask",
+        "--extend",
+        "--dub",
+        "--latent-upscaler",
+        "--resume-latent",
+        "--save-latent",
+        "--lora",
+        "--controlnet",
+        "--dial",
+        "--size",
+        "-s",
+    }
+)
+
+
+def _locate_relayvsr_io_indices(
+    cmd: list[str],
+    *,
+    pixel_upscale_meta: dict[str, Any] | None = None,
+) -> tuple[bool, int, int]:
+    """Detects a standalone pixel-upscale RelayVSR command and returns `(is_relay, in_val_idx, out_val_idx)`."""
+    if not cmd:
         return False, -1, -1
-    if not any("relayvsr" in str(arg).lower() for arg in cmd):
+    if isinstance(pixel_upscale_meta, dict):
+        if not (pixel_upscale_meta.get("is_standalone") and pixel_upscale_meta.get("is_relayvsr")):
+            return False, -1, -1
+        try:
+            m_in = int(pixel_upscale_meta.get("input_index", -1))
+            m_out = int(pixel_upscale_meta.get("output_index", -1))
+        except (TypeError, ValueError):
+            m_in = m_out = -1
+        if (
+            0 < m_in < len(cmd)
+            and 0 < m_out < len(cmd)
+            and str(cmd[m_in - 1]) in ("-i", "--input")
+            and str(cmd[m_out - 1]) in ("-o", "--output")
+        ):
+            return True, m_in, m_out
+
+    head = [str(c).lower() for c in cmd[:4]]
+    has_upscale_sub = "upscale" in head
+    has_render_sub = "render" in head
+    if not (has_upscale_sub or has_render_sub):
         return False, -1, -1
+
+    has_relay_upscaler = False
+    value_flags = ("--upscaler", "--model", "-m") if has_upscale_sub else ("--upscaler",)
+    prefix_flags = tuple(f"{f}=" for f in value_flags)
+    for idx, raw_tok in enumerate(cmd):
+        tok_low = str(raw_tok).lower()
+        if tok_low in value_flags and idx + 1 < len(cmd):
+            if "relayvsr" in str(cmd[idx + 1]).lower():
+                has_relay_upscaler = True
+                break
+        elif tok_low.startswith(prefix_flags):
+            if "relayvsr" in tok_low.split("=", 1)[1]:
+                has_relay_upscaler = True
+                break
+    if not has_relay_upscaler:
+        return False, -1, -1
+
+    if not has_upscale_sub:
+        for raw_tok in cmd:
+            flag_key = str(raw_tok).split("=", 1)[0].strip().lower()
+            if flag_key in _GENERATION_RENDER_FLAGS:
+                return False, -1, -1
+
     in_idx = -1
     out_idx = -1
     for idx in range(len(cmd) - 1):
         tok = str(cmd[idx])
         if tok in ("-i", "--input") and in_idx < 0:
             in_idx = idx + 1
-        elif tok in ("-o", "--output") and out_idx < 0:
+        elif tok in ("-o", "--output"):
             out_idx = idx + 1
     return (in_idx > 0 and out_idx > 0), in_idx, out_idx
 
 
-def _preserve_stage1_artifact(stage2_tmp_p: Path, out_path: Path) -> Path:
-    """Moves a completed Stage 1 intermediate video (+ sidecars) to a durable sibling path on Stage 2 failure."""
-    saved_p = out_path.with_name(f"{out_path.stem}_stage1_saved{out_path.suffix or '.mp4'}")
+def _unique_stage1_saved_path(out_path: Path) -> Path:
+    """Returns a non-colliding sibling path for preserving a completed Stage 1 artifact."""
+    suffix = out_path.suffix or ".mp4"
+    cand = out_path.with_name(f"{out_path.stem}_stage1_saved{suffix}")
+    idx = 1
+    while cand.exists():
+        cand = out_path.with_name(f"{out_path.stem}_stage1_saved_{idx}{suffix}")
+        idx += 1
+    return cand
+
+
+def _is_readable_nonempty_file(path: Path | None) -> bool:
+    """Returns True if `path` exists, is non-empty, and can be read without OSError."""
+    if path is None:
+        return False
     try:
-        saved_p.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(stage2_tmp_p), str(saved_p))
-        for src_sc, dst_sc in _tela_sidecar_pairs(stage2_tmp_p, saved_p):
-            if src_sc.is_file():
+        if not path.is_file() or path.stat().st_size <= 0:
+            return False
+        with path.open("rb") as fh:
+            fh.read(1)
+        return True
+    except OSError:
+        return False
+
+
+_STAGE2_VERIFY_TIMEOUT_SEC = 60.0
+
+
+def _has_valid_video_container_header(path: Path) -> bool:
+    """Fast header sanity check catching non-video text/garbage even if ffprobe is unavailable."""
+    try:
+        with path.open("rb") as fh:
+            hdr = fh.read(32)
+    except OSError:
+        return False
+    ext = path.suffix.lower()
+    if ext in (".mp4", ".mov", ".m4v"):
+        return len(hdr) >= 12 and hdr[4:8] in (b"ftyp", b"moov", b"mdat", b"free", b"wide", b"skip")
+    if ext in (".mkv", ".webm"):
+        return len(hdr) >= 4 and hdr[:4] == b"\x1a\x45\xdf\xa3"
+    if ext == ".avi":
+        return len(hdr) >= 12 and hdr[:4] == b"RIFF" and hdr[8:12] == b"AVI "
+    return len(hdr) > 0
+
+
+def _parse_ffprobe_fps(raw_fps: Any) -> float:
+    txt = str(raw_fps or "").strip()
+    if not txt:
+        return 0.0
+    if "/" in txt:
+        num_s, den_s = txt.split("/", 1)
+        try:
+            num_v = float(num_s)
+            den_v = float(den_s)
+            if den_v > 0 and num_v > 0 and math.isfinite(num_v) and math.isfinite(den_v):
+                val = num_v / den_v
+                return val if math.isfinite(val) and val > 0 else 0.0
+        except ValueError:
+            return 0.0
+        return 0.0
+    try:
+        val = float(txt)
+        return val if math.isfinite(val) and val > 0 else 0.0
+    except ValueError:
+        return 0.0
+
+
+def _probe_audio_streams_coverage(
+    ffprobe: str,
+    media_path: Path,
+    subproc_kw: dict[str, Any],
+) -> tuple[str, str, list[dict[str, float | int]] | None]:
+    """Probes ALL decodable audio streams' start, end, and covered duration; returns ('ok'|'missing'|'invalid'|'unverified', err, tracks)."""
+    try:
+        proc = subprocess.run(
+            [
+                ffprobe,
+                "-v",
+                "error",
+                "-select_streams",
+                "a",
+                "-count_frames",
+                "-print_format",
+                "json",
+                "-show_entries",
+                "stream=index,codec_type,sample_rate,channels,start_time,duration,nb_frames,nb_read_frames:format=duration,start_time:frame=stream_index,best_effort_timestamp_time,pkt_pts_time,pkt_dts_time,duration_time,pkt_duration_time",
+                str(media_path),
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_STAGE2_VERIFY_TIMEOUT_SEC,
+            **subproc_kw,
+        )
+    except subprocess.TimeoutExpired:
+        return "unverified", "音频流完整性校验超时", None
+    except OSError:
+        return "unverified", "音频流完整性校验执行失败", None
+
+    if proc.returncode != 0:
+        return "invalid", "成片音频流损坏或被截断", None
+    stderr_low = (proc.stderr or "").strip().lower()
+    if any(
+        tok in stderr_low
+        for tok in (
+            "partial file",
+            "invalid data",
+            "moov atom not found",
+            "truncated",
+            "corrupt",
+            "error reading",
+            "end of file",
+            "error while decoding",
+            "channel element",
+            "prediction is not allowed",
+        )
+    ):
+        return "invalid", "成片音频流损坏或被截断", None
+    try:
+        data = json.loads(proc.stdout or "{}")
+    except (json.JSONDecodeError, ValueError):
+        return "invalid", "音频流探测失败或文件已损坏", None
+    streams = data.get("streams") or []
+    audio_streams = [st for st in streams if isinstance(st, dict) and st.get("codec_type") == "audio"]
+    if not audio_streams:
+        return "missing", "", []
+    frames_list = data.get("frames") or []
+    if not isinstance(frames_list, list):
+        frames_list = []
+
+    single_idx: int | None = None
+    if len(audio_streams) == 1:
+        try:
+            single_idx = int(audio_streams[0].get("index")) if audio_streams[0].get("index") is not None else 0
+        except (TypeError, ValueError):
+            single_idx = 0
+    frames_by_idx: dict[int, list[dict[str, Any]]] = {}
+    for fr in frames_list:
+        if not isinstance(fr, dict):
+            continue
+        raw_si = fr.get("stream_index")
+        if raw_si is None or raw_si == "":
+            if single_idx is not None:
+                frames_by_idx.setdefault(single_idx, []).append(fr)
+            continue
+        try:
+            frames_by_idx.setdefault(int(raw_si), []).append(fr)
+        except (TypeError, ValueError):
+            continue
+
+    tracks: list[dict[str, float | int]] = []
+    for pos, a_st in enumerate(audio_streams):
+        try:
+            st_idx = int(a_st.get("index")) if a_st.get("index") is not None else pos
+        except (TypeError, ValueError):
+            st_idx = pos
+        st_frames = frames_by_idx.get(st_idx, [])
+        try:
+            nb_read_frames = int(a_st.get("nb_read_frames") or 0)
+        except (TypeError, ValueError):
+            nb_read_frames = 0
+        if nb_read_frames <= 0:
+            nb_read_frames = len(st_frames)
+        if nb_read_frames <= 0:
+            continue
+
+        pts_list: list[float] = []
+        valid_fdurs: list[float] = []
+        max_ts: float | None = None
+        last_dur_at_max: float | None = None
+        last_pos_fdur: float | None = None
+        for fr in st_frames:
+            fdur_val: float | None = None
+            for d_key in ("duration_time", "pkt_duration_time"):
+                raw_d = fr.get(d_key)
+                if raw_d is None or raw_d == "":
+                    continue
                 try:
-                    shutil.move(str(src_sc), str(dst_sc))
+                    dv = float(raw_d)
+                    if math.isfinite(dv) and dv > 0:
+                        fdur_val = dv
+                        break
+                except (TypeError, ValueError):
+                    continue
+            if fdur_val is not None:
+                valid_fdurs.append(fdur_val)
+                last_pos_fdur = fdur_val
+            ts_val: float | None = None
+            for t_key in ("best_effort_timestamp_time", "pkt_pts_time", "pkt_dts_time"):
+                raw_t = fr.get(t_key)
+                if raw_t is None or raw_t == "":
+                    continue
+                try:
+                    tv = float(raw_t)
+                    if math.isfinite(tv):
+                        ts_val = tv
+                        break
+                except (TypeError, ValueError):
+                    continue
+            if ts_val is not None:
+                pts_list.append(ts_val)
+                if max_ts is None or ts_val >= max_ts:
+                    max_ts = ts_val
+                    last_dur_at_max = fdur_val
+
+        if not pts_list:
+            return "unverified", "无法读取音轨解码帧时间戳，暂无法确认音频完整覆盖", None
+
+        first_ts = min(pts_list)
+        last_ts = max_ts if max_ts is not None else first_ts
+        last_dur = last_dur_at_max if last_dur_at_max is not None else (last_pos_fdur if last_pos_fdur is not None else 0.025)
+        last_end_ts = last_ts + last_dur
+        decoded_span = last_end_ts - first_ts
+        if len(valid_fdurs) >= max(1, int(len(pts_list) * 0.9)):
+            covered_dur = min(decoded_span, sum(valid_fdurs))
+        else:
+            covered_dur = decoded_span
+
+        stream_dur = 0.0
+        try:
+            sdv = float(a_st.get("duration") or 0.0)
+            if math.isfinite(sdv) and sdv > 0:
+                stream_dur = sdv
+        except (TypeError, ValueError):
+            stream_dur = 0.0
+
+        tracks.append(
+            {
+                "stream_index": st_idx,
+                "nb_read_frames": nb_read_frames,
+                "first_ts": first_ts,
+                "last_end_ts": last_end_ts,
+                "covered_dur": covered_dur,
+                "stream_dur": stream_dur,
+            }
+        )
+
+    if not tracks:
+        return "missing", "音频流无可解码帧", []
+    return "ok", "", tracks
+
+
+def _verify_stage2_output_media(
+    out_path: Path,
+    stage1_path: Path,
+    *,
+    expect_audio: bool = True,
+    audio_cap_sec: float | None = None,
+) -> tuple[str, str]:
+    """Verifies Stage 2 output integrity; returns ('verified'|'invalid'|'unverified', reason)."""
+    if not _is_readable_nonempty_file(out_path):
+        return "invalid", "输出文件缺失或为空"
+    ext = out_path.suffix.lower()
+    if ext in (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"):
+        img_meta = app_attr("probe_media_file", probe_media_file)(out_path)
+        if not img_meta.get("probed") or int(img_meta.get("width") or 0) <= 0 or int(img_meta.get("height") or 0) <= 0:
+            return "invalid", "媒体探测失败或缺少有效画面"
+        try:
+            from PIL import Image
+
+            with Image.open(out_path) as im:
+                im.verify()
+            with Image.open(out_path) as im2:
+                im2.load()
+        except Exception:
+            return "invalid", "媒体探测失败或图片已损坏"
+        return "verified", ""
+
+    if not _is_video_path(str(out_path)):
+        return "verified", ""
+
+    if not _has_valid_video_container_header(out_path):
+        return "invalid", "视频容器头损坏或无效"
+
+    ffprobe = app_attr("find_tool", find_tool)("ffprobe")
+    if not ffprobe:
+        return "unverified", "未找到 ffprobe，无法校验视频流完整性"
+
+    subproc_kw: dict[str, Any] = {"creationflags": no_window_flags()} if os.name == "nt" else {}
+    # Pass 1: fast packet pre-screen + container metadata.
+    try:
+        proc = subprocess.run(
+            [
+                ffprobe,
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-count_packets",
+                "-print_format",
+                "json",
+                "-show_entries",
+                "stream=codec_type,width,height,r_frame_rate,avg_frame_rate,nb_frames,nb_read_packets,duration,start_time",
+                "-show_entries",
+                "format=duration,start_time",
+                str(out_path),
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_STAGE2_VERIFY_TIMEOUT_SEC,
+            **subproc_kw,
+        )
+    except subprocess.TimeoutExpired:
+        return "unverified", "视频流完整性校验超时"
+    except OSError:
+        return "unverified", "视频流完整性校验执行失败"
+
+    if proc.returncode != 0:
+        return "invalid", "媒体探测失败或文件已损坏"
+    stderr_low = (proc.stderr or "").strip().lower()
+    if any(
+        tok in stderr_low
+        for tok in (
+            "partial file",
+            "invalid data",
+            "moov atom not found",
+            "truncated",
+            "corrupt",
+            "error reading",
+            "end of file",
+            "invalid nal",
+        )
+    ):
+        return "invalid", "成片视频流不完整或文件被截断"
+    try:
+        data = json.loads(proc.stdout or "{}")
+    except (json.JSONDecodeError, ValueError):
+        return "invalid", "媒体探测失败或文件已损坏"
+    streams = data.get("streams") or []
+    v_st = next((st for st in streams if isinstance(st, dict) and st.get("codec_type") == "video"), None)
+    if v_st is None or int(v_st.get("width") or 0) <= 0 or int(v_st.get("height") or 0) <= 0:
+        return "invalid", "媒体探测失败或缺少有效画面"
+
+    try:
+        nb_read_packets = int(v_st.get("nb_read_packets") or 0)
+    except (TypeError, ValueError):
+        nb_read_packets = 0
+    if nb_read_packets <= 0:
+        return "invalid", "成片缺少可读视频帧"
+
+    try:
+        declared_frames = int(v_st.get("nb_frames") or 0)
+    except (TypeError, ValueError):
+        declared_frames = 0
+
+    out_fps = _parse_ffprobe_fps(v_st.get("avg_frame_rate")) or _parse_ffprobe_fps(v_st.get("r_frame_rate")) or 24.0
+    frame_tol = max(2, int(round(out_fps * 0.25)))
+    if declared_frames > 0 and nb_read_packets < declared_frames - frame_tol:
+        return "invalid", f"成片可读视频帧数不足（实读 {nb_read_packets}f < 标称 {declared_frames}f）"
+
+    s1_meta = app_attr("probe_media_file", probe_media_file)(stage1_path)
+    if not s1_meta.get("probed"):
+        return "unverified", "一阶段视频探测失败，无法比对成片时长与帧数"
+
+    s1_fps = float(s1_meta.get("fps") or 0.0) or 24.0
+    s1_dur = float(s1_meta.get("video_duration") or s1_meta.get("duration") or 0.0)
+    s1_frames = int(s1_meta.get("nb_frames") or 0)
+    dur_tol = max(0.5, 2.0 / max(s1_fps, 1.0))
+    cmp_frame_tol = max(2, int(round(s1_fps * 0.25)))
+    if s1_frames > 0 and nb_read_packets < s1_frames - cmp_frame_tol:
+        return "invalid", f"成片视频帧数异常（{nb_read_packets}f < 一阶段 {s1_frames}f）"
+
+    # Pass 2: actual decoded frames and display timestamp coverage (VFR-safe, catches missing leading keyframes).
+    try:
+        proc2 = subprocess.run(
+            [
+                ffprobe,
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-count_frames",
+                "-print_format",
+                "json",
+                "-show_entries",
+                "stream=codec_type,nb_frames,nb_read_frames,duration,start_time:format=duration,start_time:frame=best_effort_timestamp_time,pkt_pts_time,pkt_dts_time,duration_time,pkt_duration_time",
+                str(out_path),
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_STAGE2_VERIFY_TIMEOUT_SEC,
+            **subproc_kw,
+        )
+    except subprocess.TimeoutExpired:
+        return "unverified", "视频流完整性校验超时"
+    except OSError:
+        return "unverified", "视频流完整性校验执行失败"
+
+    if proc2.returncode != 0:
+        return "invalid", "媒体探测失败或文件已损坏"
+    stderr2_low = (proc2.stderr or "").strip().lower()
+    if any(
+        tok in stderr2_low
+        for tok in (
+            "partial file",
+            "invalid data",
+            "moov atom not found",
+            "truncated",
+            "corrupt",
+            "error reading",
+            "end of file",
+            "invalid nal",
+            "missing picture",
+            "non-existing pps",
+            "error while decoding",
+        )
+    ):
+        return "invalid", "成片视频流不完整或文件被截断"
+    try:
+        data2 = json.loads(proc2.stdout or "{}")
+    except (json.JSONDecodeError, ValueError):
+        return "invalid", "媒体探测失败或文件已损坏"
+    streams2 = data2.get("streams") or []
+    v_st2 = next((st for st in streams2 if isinstance(st, dict) and st.get("codec_type") == "video"), None)
+    if v_st2 is None:
+        return "invalid", "媒体探测失败或缺少有效画面"
+    frames_list = data2.get("frames") or []
+    if not isinstance(frames_list, list):
+        frames_list = []
+
+    try:
+        nb_read_frames = int(v_st2.get("nb_read_frames") or 0)
+    except (TypeError, ValueError):
+        nb_read_frames = 0
+    if nb_read_frames <= 0:
+        nb_read_frames = len(frames_list)
+    if nb_read_frames <= 0:
+        return "invalid", "成片缺少可解码视频帧"
+
+    if declared_frames > 0 and nb_read_frames < declared_frames - frame_tol:
+        return "invalid", f"成片可解码视频帧数不足（可解码 {nb_read_frames}f < 标称 {declared_frames}f）"
+    if s1_frames > 0 and nb_read_frames < s1_frames - cmp_frame_tol:
+        return "invalid", f"成片可解码视频帧数异常（{nb_read_frames}f < 一阶段 {s1_frames}f）"
+
+    pts_list: list[float] = []
+    valid_fdurs: list[float] = []
+    max_ts: float | None = None
+    last_dur_at_max: float | None = None
+    last_pos_fdur: float | None = None
+    for fr in frames_list:
+        if not isinstance(fr, dict):
+            continue
+        fdur_val: float | None = None
+        for d_key in ("duration_time", "pkt_duration_time"):
+            raw_d = fr.get(d_key)
+            if raw_d is None or raw_d == "":
+                continue
+            try:
+                dv = float(raw_d)
+                if math.isfinite(dv) and dv > 0:
+                    fdur_val = dv
+                    break
+            except (TypeError, ValueError):
+                continue
+        if fdur_val is not None:
+            valid_fdurs.append(fdur_val)
+            last_pos_fdur = fdur_val
+        ts_val: float | None = None
+        for t_key in ("best_effort_timestamp_time", "pkt_pts_time", "pkt_dts_time"):
+            raw_t = fr.get(t_key)
+            if raw_t is None or raw_t == "":
+                continue
+            try:
+                tv = float(raw_t)
+                if math.isfinite(tv):
+                    ts_val = tv
+                    break
+            except (TypeError, ValueError):
+                continue
+        if ts_val is not None:
+            pts_list.append(ts_val)
+            if max_ts is None or ts_val >= max_ts:
+                max_ts = ts_val
+                last_dur_at_max = fdur_val
+
+    if not pts_list:
+        if s1_dur > 0:
+            return "unverified", "无法读取成片解码帧时间戳，暂无法确认画面完整覆盖"
+        return "verified", ""
+
+    first_ts = min(pts_list)
+    last_ts = max_ts if max_ts is not None else first_ts
+    last_dur = last_dur_at_max if last_dur_at_max is not None else (last_pos_fdur if last_pos_fdur is not None else (1.0 / max(out_fps, 1.0)))
+    decoded_span = (last_ts + last_dur) - first_ts
+    if len(valid_fdurs) >= max(1, int(len(pts_list) * 0.9)):
+        covered_dur = min(decoded_span, sum(valid_fdurs))
+    else:
+        covered_dur = decoded_span
+
+    out_start = 0.0
+    for cand_start in (v_st.get("start_time"), (data.get("format") or {}).get("start_time")):
+        if cand_start is None or cand_start == "":
+            continue
+        try:
+            sv = float(cand_start)
+            if math.isfinite(sv):
+                out_start = max(0.0, sv)
+                break
+        except (TypeError, ValueError):
+            continue
+    if first_ts - out_start > dur_tol:
+        return "invalid", f"成片首帧显示时间异常（首个可解码帧位于 {first_ts:.2f}s）"
+
+    out_dur = 0.0
+    for cand_dur in (v_st.get("duration"), (data.get("format") or {}).get("duration")):
+        try:
+            dv = float(cand_dur or 0.0)
+            if math.isfinite(dv) and dv > 0:
+                out_dur = dv
+                break
+        except (TypeError, ValueError):
+            continue
+
+    if s1_dur > 0 and covered_dur < s1_dur - dur_tol:
+        return "invalid", f"成片可解码时长不足（{covered_dur:.2f}s < 一阶段 {s1_dur:.2f}s）"
+    if s1_dur > 0 and out_dur > 0 and out_dur < s1_dur - dur_tol:
+        return "invalid", f"成片视频时长异常（{out_dur:.2f}s < 一阶段 {s1_dur:.2f}s）"
+
+    if expect_audio and bool(s1_meta.get("has_audio")):
+        s1_aud_st, s1_aud_err, s1_tracks = _probe_audio_streams_coverage(ffprobe, stage1_path, subproc_kw)
+        if s1_aud_st == "unverified":
+            return "unverified", f"一阶段音频探测无法完成（{s1_aud_err}），暂无法确认成片音轨完整性"
+        if s1_aud_st == "invalid":
+            return "unverified", "一阶段音轨探测异常，暂无法比对成片音频完整性"
+        cap_val = float(audio_cap_sec) if (audio_cap_sec is not None and float(audio_cap_sec) > 0) else 0.0
+        s1_active: list[dict[str, float]] = []
+        for t in (s1_tracks or []):
+            s1_first = float(t["first_ts"])
+            s1_end = float(t["last_end_ts"])
+            s1_cov = float(t["covered_dur"])
+            s1_sdur = float(t["stream_dur"])
+            if s1_cov <= 0:
+                continue
+            if cap_val > 0:
+                if s1_first >= cap_val:
+                    continue
+                eff_end = min(s1_end, cap_val)
+                eff_span = max(0.0, eff_end - s1_first)
+                eff_cov = min(s1_cov, eff_span)
+                eff_sdur = min(s1_sdur, cap_val) if s1_sdur > 0 else 0.0
+                if eff_cov <= 0:
+                    continue
+            else:
+                eff_end = s1_end
+                eff_cov = s1_cov
+                eff_sdur = s1_sdur
+            s1_active.append(
+                {
+                    "first_ts": s1_first,
+                    "last_end_ts": eff_end,
+                    "covered_dur": eff_cov,
+                    "stream_dur": eff_sdur,
+                }
+            )
+        if s1_aud_st == "ok" and s1_active:
+            out_aud_st, out_aud_err, out_tracks = _probe_audio_streams_coverage(ffprobe, out_path, subproc_kw)
+            if out_aud_st == "unverified":
+                return "unverified", out_aud_err
+            if out_aud_st == "invalid":
+                return "invalid", out_aud_err
+            if out_aud_st == "missing" or not out_tracks:
+                if len(s1_active) == 1:
+                    return "invalid", "成片缺失音轨，一阶段包含有效音频"
+                return "invalid", f"成片音轨数量不足（仅 0 条 < 一阶段 {len(s1_active)} 条）"
+            if len(out_tracks) < len(s1_active):
+                return "invalid", f"成片音轨数量不足（仅 {len(out_tracks)} 条 < 一阶段 {len(s1_active)} 条）"
+            for track_idx, (s1_t, out_t) in enumerate(zip(s1_active, out_tracks), 1):
+                s1_aud_cov = float(s1_t["covered_dur"])
+                aud_tol = max(0.35, min(0.5, s1_aud_cov * 0.15)) if s1_aud_cov >= 1.0 else max(0.15, s1_aud_cov * 0.25)
+                prefix = f"成片第 {track_idx} 条音轨" if len(s1_active) > 1 else "成片音轨"
+                if float(out_t["first_ts"]) > float(s1_t["first_ts"]) + aud_tol:
+                    return (
+                        "invalid",
+                        f"{prefix}起始时间异常（首帧 {float(out_t['first_ts']):.2f}s > 预期 {float(s1_t['first_ts']):.2f}s）",
+                    )
+                if float(out_t["last_end_ts"]) < float(s1_t["last_end_ts"]) - aud_tol:
+                    return (
+                        "invalid",
+                        f"{prefix}结束时间异常（结束于 {float(out_t['last_end_ts']):.2f}s < 预期 {float(s1_t['last_end_ts']):.2f}s）",
+                    )
+                if float(out_t["covered_dur"]) < s1_aud_cov - aud_tol:
+                    return (
+                        "invalid",
+                        f"{prefix}时长不足（{float(out_t['covered_dur']):.2f}s < 预期 {s1_aud_cov:.2f}s）",
+                    )
+                if (
+                    float(s1_t["stream_dur"]) > 0
+                    and float(out_t["stream_dur"]) > 0
+                    and float(out_t["stream_dur"]) < float(s1_t["stream_dur"]) - aud_tol
+                ):
+                    return (
+                        "invalid",
+                        f"{prefix}时长不足（{float(out_t['stream_dur']):.2f}s < 预期 {float(s1_t['stream_dur']):.2f}s）",
+                    )
+    return "verified", ""
+
+
+def _preserve_stage1_artifact(stage2_tmp_p: Path, out_path: Path) -> Path:
+    """Moves a completed Stage 1 intermediate video (+ sidecars + .meta.json) to a unique sibling path."""
+    saved_p = _unique_stage1_saved_path(out_path)
+    try:
+        _move_with_copy_fallback(stage2_tmp_p, saved_p)
+        extra_pairs = list(_tela_sidecar_pairs(stage2_tmp_p, saved_p))
+        src_meta = stage2_tmp_p.with_suffix(".meta.json")
+        dst_meta = saved_p.with_suffix(".meta.json")
+        extra_pairs.append((src_meta, dst_meta))
+        for src_sc, dst_sc in extra_pairs:
+            if src_sc.is_file() and src_sc != dst_sc:
+                try:
+                    _move_with_copy_fallback(src_sc, dst_sc)
                 except OSError:
                     pass
         return saved_p
@@ -613,22 +1307,100 @@ def _preserve_stage1_artifact(stage2_tmp_p: Path, out_path: Path) -> Path:
         return stage2_tmp_p
 
 
+def _attach_preserved_stage1_and_raise(
+    kind: str,
+    plan: dict[str, Any],
+    req: Any,
+    eff: dict[str, Any],
+    actual_seed: int,
+    orig_seed: int,
+    prompt_text: str,
+    base_err_msg: str,
+    *,
+    cause: BaseException | None = None,
+) -> None:
+    """Records Stage 1 preservation metadata and raises RuntimeError with `preserved_stage1` attached."""
+    saved_s1 = str(plan.get("_preserved_stage1_path") or "").strip()
+    if saved_s1:
+        saved_p = Path(saved_s1)
+        out_dir = Path(app_attr("OUTPUT_DIR", OUTPUT_DIR))
+        saved_url = outputs_url(saved_p, out_dir)
+        meta_p = saved_p.with_suffix(".meta.json")
+        if saved_p.is_file() and not meta_p.is_file():
+            try:
+                app_attr("_write_output_meta", _write_output_meta)(saved_p, {
+                    "kind": kind,
+                    "created_at": datetime.datetime.now().isoformat(timespec="seconds"),
+                    "preserved_stage1": True,
+                    "checkpoint": str(eff.get("checkpoint") or ""),
+                    "lora": str(eff.get("lora") or ""),
+                    "size": str(eff.get("stage2_size") or eff.get("size") or ""),
+                    "seed": actual_seed,
+                    "requested_seed": orig_seed,
+                    "prompt": prompt_text,
+                    "params": {**req.model_dump(), "seed": orig_seed},
+                })
+            except Exception:
+                pass
+        exc = RuntimeError(f"{base_err_msg}（已保留阶段 1 视频：{saved_p.name}）")
+        setattr(
+            exc,
+            "preserved_stage1",
+            {
+                "path": str(saved_p),
+                "url": saved_url,
+                "name": saved_p.name,
+            },
+        )
+        if cause is not None:
+            raise exc from cause
+        raise exc
+    if cause is not None:
+        raise RuntimeError(base_err_msg) from cause
+    raise RuntimeError(base_err_msg)
+
+
 def _run_tela_cmd_with_relayvsr_chunking(
     cmd: list[str],
     *,
     tasks: Any,
     runtime_env: dict[str, str],
+    tela_caps: dict[str, Any] | None = None,
+    chunk_mode: str = "auto",
+    chunk_sec_override: float = 0.0,
+    overlap_frames: int = 0,
+    pixel_upscale_meta: dict[str, Any] | None = None,
+    chunk_exec_info: dict[str, Any] | None = None,
 ) -> int:
-    """Runs a Tela CLI command, auto-chunking long RelayVSR videos (>45s) into 30s segments with lossless concat."""
-    is_relay, in_idx, out_idx = _locate_relayvsr_io_indices(cmd)
+    """Runs a Tela CLI command; uses native O(1) RelayVSR streaming on tela>=0.5.26 or FFmpeg chunking fallback/custom."""
+    is_relay, in_idx, out_idx = _locate_relayvsr_io_indices(cmd, pixel_upscale_meta=pixel_upscale_meta)
     if not is_relay or tasks is None:
         return tasks.run_cmd(cmd, env=runtime_env, capture_tela_hud=True)
 
+    mode_low = (chunk_mode or "auto").strip().lower()
+    if mode_low not in ("auto", "custom", "off"):
+        mode_low = "auto"
     raw_chunk_env = os.environ.get("TELA_RELAYVSR_CHUNK_SEC", "").strip()
-    try:
-        chunk_sec = float(raw_chunk_env) if raw_chunk_env else _RELAYVSR_DEFAULT_CHUNK_SEC
-    except ValueError:
-        chunk_sec = _RELAYVSR_DEFAULT_CHUNK_SEC
+    if mode_low == "off":
+        return tasks.run_cmd(cmd, env=runtime_env, capture_tela_hud=True)
+
+    streaming_native = bool((tela_caps or {}).get("relayvsr_streaming", False))
+    if mode_low == "auto" and not raw_chunk_env and streaming_native:
+        tasks.log("检测到 tela v0.5.26+ 原生 O(1) 流式 RelayVSR，已启用单遍直通（免切片无缝拼接）。")
+        return tasks.run_cmd(cmd, env=runtime_env, capture_tela_hud=True)
+
+    if mode_low == "custom":
+        try:
+            chunk_sec = max(5.0, min(300.0, float(chunk_sec_override or _RELAYVSR_DEFAULT_CHUNK_SEC)))
+        except (TypeError, ValueError):
+            chunk_sec = _RELAYVSR_DEFAULT_CHUNK_SEC
+        ov_frames = max(0, min(24, int(overlap_frames or 0)))
+    else:
+        try:
+            chunk_sec = float(raw_chunk_env) if raw_chunk_env else _RELAYVSR_DEFAULT_CHUNK_SEC
+        except ValueError:
+            chunk_sec = _RELAYVSR_DEFAULT_CHUNK_SEC
+        ov_frames = max(0, min(24, int(overlap_frames or 0)))
     if chunk_sec <= 0:
         return tasks.run_cmd(cmd, env=runtime_env, capture_tela_hud=True)
 
@@ -638,43 +1410,141 @@ def _run_tela_cmd_with_relayvsr_chunking(
         return tasks.run_cmd(cmd, env=runtime_env, capture_tela_hud=True)
 
     meta = app_attr("probe_media_file", probe_media_file)(in_path)
-    dur = float(meta.get("duration") or 0.0)
-    threshold = max(_RELAYVSR_AUTO_CHUNK_THRESHOLD_SEC, chunk_sec * 1.35)
-    if dur <= threshold:
+    fps = float(meta.get("fps") or 0.0) or 24.0
+    in_nb_frames = int(meta.get("nb_frames") or 0)
+    video_dur = float(meta.get("video_duration") or 0.0)
+    if video_dur <= 0:
+        if in_nb_frames > 0 and fps > 0:
+            video_dur = float(in_nb_frames) / fps
+        else:
+            video_dur = float(meta.get("duration") or 0.0)
+    threshold = chunk_sec * 1.05 if mode_low == "custom" else max(_RELAYVSR_AUTO_CHUNK_THRESHOLD_SEC, chunk_sec * 1.35)
+    if video_dur <= threshold:
+        if mode_low == "custom":
+            exact_within = (
+                in_nb_frames > 0 and in_nb_frames <= int(round(chunk_sec * fps))
+            ) or (in_nb_frames <= 0 and video_dur <= chunk_sec + 1e-3)
+            if exact_within:
+                tasks.log(f"视频时长 ({video_dur:.2f}s) 不超过自定义分段时长 ({chunk_sec:g}s)，无需分段，按整段执行。")
+            else:
+                tasks.log(
+                    f"视频时长 ({video_dur:.2f}s) 仅略高于自定义分段时长 ({chunk_sec:g}s，在 5% 尾段容差 {threshold:.2f}s 内)，无需拆出极短尾段，按整段执行。"
+                )
         return tasks.run_cmd(cmd, env=runtime_env, capture_tela_hud=True)
 
     ffmpeg = app_attr("find_tool", find_tool)("ffmpeg")
     if not ffmpeg:
+        if mode_low == "custom":
+            tasks.log("未找到 FFmpeg，无法按自定义分段切分视频。")
+            return 1
         return tasks.run_cmd(cmd, env=runtime_env, capture_tela_hud=True)
 
     chunk_dir = _safe_tela_io_dir() / f"relay_seg_{secrets.token_hex(4)}"
     try:
         chunk_dir.mkdir(parents=True, exist_ok=True)
-        seg_pattern = str(chunk_dir / "seg_%03d.mp4")
         subproc_kw: dict[str, Any] = {"creationflags": no_window_flags()} if os.name == "nt" else {}
-        split_res = subprocess.run(
-            [
-                ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
-                "-i", str(in_path),
-                "-map", "0:v:0", "-an",
-                "-c:v", "libx264", "-crf", "12", "-preset", "ultrafast",
-                "-f", "segment", "-segment_time", f"{chunk_sec:g}",
-                "-reset_timestamps", "1",
-                seg_pattern,
-            ],
-            capture_output=True,
-            text=True,
-            timeout=600,
-            **subproc_kw,
-        )
-        segments = sorted(chunk_dir.glob("seg_*.mp4"))
-        if split_res.returncode != 0 or len(segments) < 2:
+        segments: list[Path] = []
+        trim_leading_frames: list[int] = []
+        split_err = ""
+        if ov_frames > 0:
+            if in_nb_frames > 0:
+                chunk_frames = max(1, int(round(chunk_sec * fps)))
+                seg_idx = 0
+                cur_frame = 0
+                while cur_frame < in_nb_frames:
+                    lead_ov = 0 if seg_idx == 0 else min(ov_frames, cur_frame)
+                    extract_start_f = cur_frame - lead_ov
+                    end_f = min(in_nb_frames, cur_frame + chunk_frames)
+                    seg_p = chunk_dir / f"seg_{seg_idx:03d}.mp4"
+                    split_res = subprocess.run(
+                        [
+                            ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                            "-i", str(in_path),
+                            "-map", "0:v:0", "-an",
+                            "-vf", f"trim=start_frame={extract_start_f}:end_frame={end_f},setpts=PTS-STARTPTS",
+                            "-c:v", "libx264", "-crf", "12", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                            str(seg_p),
+                        ],
+                        capture_output=True, text=True, timeout=600, **subproc_kw,
+                    )
+                    if split_res.returncode != 0 or not seg_p.is_file():
+                        split_err = (split_res.stderr or "").strip()[:200]
+                        segments = []
+                        break
+                    segments.append(seg_p)
+                    trim_leading_frames.append(lead_ov)
+                    cur_frame += chunk_frames
+                    seg_idx += 1
+            else:
+                ov_sec = ov_frames / max(fps, 1.0)
+                seg_idx = 0
+                cur_start = 0.0
+                while cur_start < video_dur - 0.05:
+                    lead_ov = 0 if seg_idx == 0 else ov_frames
+                    extract_start = max(0.0, cur_start - (ov_sec if seg_idx > 0 else 0.0))
+                    seg_end = min(video_dur, cur_start + chunk_sec)
+                    seg_len = max(0.1, seg_end - extract_start)
+                    seg_p = chunk_dir / f"seg_{seg_idx:03d}.mp4"
+                    split_res = subprocess.run(
+                        [
+                            ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                            "-ss", f"{extract_start:.6f}", "-t", f"{seg_len:.6f}",
+                            "-i", str(in_path),
+                            "-map", "0:v:0", "-an",
+                            "-c:v", "libx264", "-crf", "12", "-preset", "ultrafast",
+                            str(seg_p),
+                        ],
+                        capture_output=True, text=True, timeout=600, **subproc_kw,
+                    )
+                    if split_res.returncode != 0 or not seg_p.is_file():
+                        split_err = (split_res.stderr or "").strip()[:200]
+                        segments = []
+                        break
+                    segments.append(seg_p)
+                    trim_leading_frames.append(lead_ov)
+                    cur_start += chunk_sec
+                    seg_idx += 1
+        else:
+            delta = min(0.05, 0.5 / max(fps, 1.0))
+            seg_pattern = str(chunk_dir / "seg_%03d.mp4")
+            split_res = subprocess.run(
+                [
+                    ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                    "-i", str(in_path),
+                    "-map", "0:v:0", "-an",
+                    "-c:v", "libx264", "-crf", "12", "-preset", "ultrafast",
+                    "-sc_threshold", "0",
+                    "-force_key_frames", f"expr:gte(t,n_forced*{chunk_sec:g})",
+                    "-f", "segment", "-segment_time", f"{chunk_sec:g}",
+                    "-segment_time_delta", f"{delta:.6f}",
+                    "-reset_timestamps", "1",
+                    seg_pattern,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=600,
+                **subproc_kw,
+            )
+            segments = sorted(chunk_dir.glob("seg_*.mp4"))
+            trim_leading_frames = [0] * len(segments)
+            if split_res.returncode != 0:
+                split_err = (split_res.stderr or "").strip()[:200]
+
+        if split_err or len(segments) < 2:
+            if mode_low == "custom":
+                tasks.log(
+                    f"自定义分段超分（每段 {chunk_sec:g}s）切分失败或分段不足（仅 {len(segments)} 段），"
+                    f"已中止以避免静默退回整段执行：{split_err or 'segment count < 2'}"
+                )
+                return 1
+            tasks.log(f"自动分段切分未产生多段（{len(segments)} 段），回退整段执行。")
             return tasks.run_cmd(cmd, env=runtime_env, capture_tela_hud=True)
 
         total = len(segments)
-        tasks.log(f"检测到长视频（{dur:.1f}s），RelayVSR 自动启用分段超分（共 {total} 段，每段约 {chunk_sec:g}s，防爆显存/内存）...")
+        ov_note = f"，重叠 {ov_frames} 帧" if ov_frames > 0 else ""
+        tasks.log(f"检测到长视频（{video_dur:.1f}s），RelayVSR 启用分段超分（共 {total} 段，每段约 {chunk_sec:g}s{ov_note}）...")
         upscaled_parts: list[Path] = []
-        for idx, seg_p in enumerate(segments, 1):
+        for idx, (seg_p, lead_trim) in enumerate(zip(segments, trim_leading_frames), 1):
             up_p = chunk_dir / f"up_{idx - 1:03d}.mp4"
             seg_cmd = list(cmd)
             seg_cmd[in_idx] = str(seg_p)
@@ -683,29 +1553,65 @@ def _run_tela_cmd_with_relayvsr_chunking(
             rc = tasks.run_cmd(seg_cmd, env=runtime_env, capture_tela_hud=True)
             if rc != 0 or not up_p.is_file():
                 return rc if rc != 0 else 1
-            upscaled_parts.append(up_p)
+            if lead_trim > 0:
+                trimmed_p = chunk_dir / f"up_trim_{idx - 1:03d}.mp4"
+                trim_res = subprocess.run(
+                    [
+                        ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                        "-i", str(up_p),
+                        "-vf", f"select=gte(n\\,{lead_trim}),setpts=PTS-STARTPTS",
+                        "-an",
+                        "-c:v", "libx264", "-crf", "14", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+                        str(trimmed_p),
+                    ],
+                    capture_output=True, text=True, timeout=600, **subproc_kw,
+                )
+                if trim_res.returncode != 0 or not trimmed_p.is_file():
+                    return 1
+                upscaled_parts.append(trimmed_p)
+            else:
+                upscaled_parts.append(up_p)
 
         concat_list = chunk_dir / "concat.txt"
         concat_lines = [f"file '{str(p).replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'" for p in upscaled_parts]
         concat_list.write_text("\n".join(concat_lines) + "\n", encoding="utf-8")
         out_path.parent.mkdir(parents=True, exist_ok=True)
         tasks.log(f"▶ 正在无损拼接 {total} 段超分成片并保留原视频音轨...")
+        last_err = ""
+        audio_cap = ["-t", f"{video_dur:.6f}"] if video_dur > 0 else []
         for audio_codec in ("copy", "aac"):
             mux_cmd = [
                 ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
                 "-f", "concat", "-safe", "0", "-i", str(concat_list),
+                *audio_cap,
                 "-i", str(in_path),
                 "-map", "0:v:0", "-map", "1:a?",
                 "-c:v", "copy",
                 "-c:a", audio_codec,
                 *(["-b:a", "192k"] if audio_codec == "aac" else []),
-                "-shortest",
                 str(out_path),
             ]
             mux_res = subprocess.run(mux_cmd, capture_output=True, text=True, timeout=600, **subproc_kw)
-            if mux_res.returncode == 0 and out_path.is_file():
+            if mux_res.returncode == 0 and out_path.is_file() and out_path.stat().st_size > 0:
+                out_meta = app_attr("probe_media_file", probe_media_file)(out_path)
+                out_vid_dur = float(out_meta.get("video_duration") or out_meta.get("duration") or 0.0)
+                out_frames = int(out_meta.get("nb_frames") or 0)
+                dur_tol = max(0.5, 2.0 / max(fps, 1.0))
+                frame_tol = max(2, int(round(fps * 0.25)))
+                if video_dur > 0 and out_vid_dur > 0 and out_vid_dur < video_dur - dur_tol:
+                    last_err = f"成片视频时长异常（{out_vid_dur:.2f}s < 原视频 {video_dur:.2f}s）"
+                    out_path.unlink(missing_ok=True)
+                    continue
+                if in_nb_frames > 0 and out_frames > 0 and abs(out_frames - in_nb_frames) > frame_tol:
+                    last_err = f"成片视频帧数异常（{out_frames}f != 原视频 {in_nb_frames}f）"
+                    out_path.unlink(missing_ok=True)
+                    continue
+                if chunk_exec_info is not None:
+                    chunk_exec_info["chunked"] = True
+                    chunk_exec_info["audio_cap_sec"] = video_dur if video_dur > 0 else 0.0
                 return 0
-        tasks.log(f"分段拼接失败：{mux_res.stderr.strip()[:240]}")
+            last_err = (mux_res.stderr or "").strip()[:240]
+        tasks.log(f"分段拼接失败：{last_err}")
         return 1
     finally:
         shutil.rmtree(chunk_dir, ignore_errors=True)
@@ -720,38 +1626,149 @@ def _execute_planned_tela_cmds(
     *,
     stage1_log: str = "",
     stage2_log: str = "",
+    tela_caps: dict[str, Any] | None = None,
+    relayvsr_chunk_mode: str = "auto",
+    relayvsr_chunk_sec: float = 0.0,
+    relayvsr_chunk_overlap_frames: int = 0,
 ) -> int:
-    """Execute 1-stage or 2-stage (`post_upscale_cmd`) Tela commands, preserving Stage 1 output if Stage 2 fails."""
+    """Execute 1-stage, dual-pass (`dual_pass_cmd`), or 2-stage (`post_upscale_cmd`) Tela commands."""
     _enforce_worker_integrity()
     tasks = app_attr("TASKS", None)
     runtime_env = app_attr("_tela_runtime_env", _tela_runtime_env)(cfg)
+    if tela_caps is None:
+        from studio.core.hardware_doctor import compute_tela_capabilities as _comp_caps, get_tela_version as _gtv
+        eff_ver = str((plan.get("effective") or {}).get("tela_version") or _gtv() or "")
+        tela_caps = _comp_caps(eff_ver, probe_cli=False)
+    chunk_kw = {
+        "tela_caps": tela_caps,
+        "chunk_mode": relayvsr_chunk_mode,
+        "chunk_sec_override": relayvsr_chunk_sec,
+        "overlap_frames": relayvsr_chunk_overlap_frames,
+    }
+    dual_pass_cmd = plan.get("dual_pass_cmd") or []
+    dual_pass_latent_p = (
+        Path(plan["dual_pass_latent_path"])
+        if (dual_pass_cmd and plan.get("dual_pass_latent_path"))
+        else None
+    )
     post_upscale_cmd = plan.get("post_upscale_cmd") or []
     stage2_tmp_p = Path(plan["stage2_tmp_path"]) if (post_upscale_cmd and plan.get("stage2_tmp_path")) else None
     rc = -1
-    preserved_stage1_p: Path | None = None
+    stage1_completed = False
+    final_verified = False
     try:
-        if post_upscale_cmd and stage2_tmp_p is not None:
+        if dual_pass_cmd and dual_pass_latent_p is not None:
+            eff_dp = plan.get("effective") or {}
+            dp_s = eff_dp.get("dual_pass_split_step") or "?"
+            dp_sig = eff_dp.get("dual_pass_sigma")
+            sig_note = f"，σ={dp_sig:g}" if dp_sig is not None else ""
+            if tasks is not None:
+                tasks.log(f"▶ [双采阶段 1/2] 正在执行一采（截断于第 {dp_s} 步{sig_note}，输出中间潜空间）...")
+            rc = tasks.run_cmd(plan["cmd"], env=runtime_env, capture_tela_hud=True)
+            if rc == 0 and dual_pass_latent_p.is_file():
+                if tasks is not None:
+                    tasks.log(
+                        f"▶ [双采阶段 2/2] 一采完成，正在从潜空间续采（{eff_dp.get('dual_pass_sampler') or 'euler'} · Spark={eff_dp.get('dual_pass_spark_mode') or 'off'}）..."
+                    )
+                rc = _run_tela_cmd_with_relayvsr_chunking(
+                    dual_pass_cmd,
+                    tasks=tasks,
+                    runtime_env=runtime_env,
+                    pixel_upscale_meta={"is_standalone": False, "is_relayvsr": False},
+                    **chunk_kw,
+                )
+            elif rc == 0 and tasks is not None:
+                rc = -1
+                tasks.log(f"✗ 双采阶段 1 未生成预期潜空间文件：{dual_pass_latent_p.name}")
+            if rc == 0:
+                _finalize_render_out_path(tela_out_path, out_path, is_staged)
+        elif post_upscale_cmd and stage2_tmp_p is not None:
             if stage1_log and tasks is not None:
                 tasks.log(stage1_log)
             rc = tasks.run_cmd(plan["cmd"], env=runtime_env, capture_tela_hud=True)
-            if rc == 0 and stage2_tmp_p.is_file():
+            if rc == 0 and _is_readable_nonempty_file(stage2_tmp_p):
+                stage1_completed = True
                 if stage2_log and tasks is not None:
                     tasks.log(stage2_log)
-                rc = _run_tela_cmd_with_relayvsr_chunking(post_upscale_cmd, tasks=tasks, runtime_env=runtime_env)
-                if rc != 0 and stage2_tmp_p.is_file():
-                    preserved_stage1_p = _preserve_stage1_artifact(stage2_tmp_p, out_path)
-                    plan["_preserved_stage1_path"] = str(preserved_stage1_p)
-                    if tasks is not None:
+                stage2_chunk_info: dict[str, Any] = {}
+                rc = _run_tela_cmd_with_relayvsr_chunking(
+                    post_upscale_cmd,
+                    tasks=tasks,
+                    runtime_env=runtime_env,
+                    pixel_upscale_meta=plan.get("post_upscale_meta"),
+                    chunk_exec_info=stage2_chunk_info,
+                    **chunk_kw,
+                )
+                if rc == 0:
+                    if not _is_readable_nonempty_file(tela_out_path):
+                        rc = 1
+                        if tasks is not None:
+                            tasks.log(f"⚠ 阶段 2 返回成功码但未生成有效输出文件：{tela_out_path.name}")
+                    else:
+                        _finalize_render_out_path(tela_out_path, out_path, is_staged)
+                        expect_audio = not any(
+                            str(tok).strip().lower() in ("--no-audio", "-an") for tok in post_upscale_cmd
+                        )
+                        stage2_audio_cap = (
+                            float(stage2_chunk_info["audio_cap_sec"])
+                            if stage2_chunk_info.get("chunked") and float(stage2_chunk_info.get("audio_cap_sec") or 0.0) > 0
+                            else None
+                        )
+                        verify_status, verify_err = _verify_stage2_output_media(
+                            out_path,
+                            stage2_tmp_p,
+                            expect_audio=expect_audio,
+                            audio_cap_sec=stage2_audio_cap,
+                        )
+                        plan["_stage2_verify_status"] = verify_status
+                        if verify_status == "verified":
+                            final_verified = True
+                        elif verify_status == "unverified":
+                            plan["_stage2_verify_warning"] = verify_err
+                            if tasks is not None:
+                                tasks.log(
+                                    f"⚠ 阶段 2 成片暂无法完成完整性校验（{verify_err}），将保留阶段 1 视频以便核查：{out_path.name}"
+                                )
+                        else:
+                            rc = 1
+                            _cleanup_media_and_sidecars(out_path)
+                            if tasks is not None:
+                                tasks.log(f"⚠ 阶段 2 成片落盘校验失败（{verify_err}）：{out_path.name}")
+        else:
+            rc = _run_tela_cmd_with_relayvsr_chunking(
+                plan["cmd"],
+                tasks=tasks,
+                runtime_env=runtime_env,
+                pixel_upscale_meta=plan.get("pixel_upscale_meta"),
+                **chunk_kw,
+            )
+            if rc == 0:
+                _finalize_render_out_path(tela_out_path, out_path, is_staged)
+    finally:
+        if dual_pass_latent_p is not None:
+            dual_pass_latent_p.unlink(missing_ok=True)
+        if stage2_tmp_p is not None:
+            if final_verified:
+                _cleanup_media_and_sidecars(stage2_tmp_p)
+            elif stage1_completed and stage2_tmp_p.is_file():
+                preserved_stage1_p = _preserve_stage1_artifact(stage2_tmp_p, out_path)
+                plan["_preserved_stage1_path"] = str(preserved_stage1_p)
+                if tasks is not None:
+                    is_canceled = bool(getattr(tasks, "cancel_flag", False))
+                    if plan.get("_stage2_verify_status") == "unverified":
+                        tasks.log(
+                            f"⚠ 阶段 2 成片已完成但未通过自动完整性校验，已同时保留阶段 1 原片：{preserved_stage1_p.name}（请人工核对成片无误后再自行清理原片）"
+                        )
+                    elif is_canceled:
+                        tasks.log(
+                            f"⚠ 阶段 2 像素超分已取消，已保留阶段 1 已完成视频：{preserved_stage1_p.name}（可直接拖入「高清超分」重试，无需重跑前段）"
+                        )
+                    else:
                         tasks.log(
                             f"⚠ 阶段 2 像素超分失败，已保留阶段 1 已完成视频：{preserved_stage1_p.name}（可直接拖入「高清超分」重试，无需重跑前段）"
                         )
-        else:
-            rc = _run_tela_cmd_with_relayvsr_chunking(plan["cmd"], tasks=tasks, runtime_env=runtime_env)
-        if rc == 0:
-            _finalize_render_out_path(tela_out_path, out_path, is_staged)
-    finally:
-        if stage2_tmp_p is not None and preserved_stage1_p is None:
-            _cleanup_media_and_sidecars(stage2_tmp_p)
+            else:
+                _cleanup_media_and_sidecars(stage2_tmp_p)
         if is_staged:
             _cleanup_media_and_sidecars(tela_out_path)
     return rc
@@ -823,7 +1840,17 @@ def _worker_gen_image(
             tasks.log(f"执行超清生图 ({size}, 底座: {final_ckpt}, 参考图={len(refs)}) ...")
         tasks.log(f"实际随机种子：{actual_seed}" if orig_seed < 0 else f"固定种子：{actual_seed}")
 
-    rc = _execute_planned_tela_cmds(plan, cfg, tela_out_path, out_path, is_staged)
+    rc = _execute_planned_tela_cmds(
+        plan,
+        cfg,
+        tela_out_path,
+        out_path,
+        is_staged,
+        tela_caps=doc.get("tela_caps") if isinstance(doc, dict) else None,
+        relayvsr_chunk_mode=str(getattr(req, "relayvsr_chunk_mode", "auto") or "auto"),
+        relayvsr_chunk_sec=float(getattr(req, "relayvsr_chunk_sec", 30.0) or 30.0),
+        relayvsr_chunk_overlap_frames=int(getattr(req, "relayvsr_chunk_overlap_frames", 0) or 0),
+    )
     if rc != 0 or not out_path.is_file():
         err = tasks.last_tela_error() if tasks is not None else ""
         raise RuntimeError(f"生图失败：{err or '请点击上方日志查看详情'}")
@@ -1008,13 +2035,126 @@ def _worker_gen_video(
     tela_out_path: Path | None = None
     is_staged = False
     inpaint_temp_files: list[Path] = []
+    reframe_stage_dir: Path | None = None
     inpaint_trim_target = 0
-    ffmpeg_inp = find_fn("ffmpeg") if (not is_dub and submode == "inpaint" and canvas_p and Path(canvas_p).is_file() and _is_video_path(canvas_p)) else ""
+    reframe_mode = (getattr(req, "reframe_mode", "") or "").strip().lower()
+    is_reframe = (not is_dub and submode == "inpaint" and reframe_mode in ("outpaint", "erase"))
+    ffmpeg_inp = find_fn("ffmpeg") if (not is_dub and not is_reframe and submode == "inpaint" and canvas_p and Path(canvas_p).is_file() and _is_video_path(canvas_p)) else ""
     rc = -1
     eff: dict[str, Any] = {}
     effective_ckpt = ""
     effective_lora = ""
     try:
+        if is_reframe:
+            import time as _rf_time
+            from studio.services.reframe_prep import build_reframe_ref2va_prompt
+            from studio.services.reframe_service import run_reframe_first_frame_completion, run_reframe_prepare_service
+            from studio.schemas import ReframePrepareReq
+
+            if not canvas_p or not Path(canvas_p).is_file():
+                raise RuntimeError("请先上传原视频底板 (--canvas)")
+            if tasks is not None:
+                tasks.log("▶ [ReFrame 前处理] 正在生成平灰 RGB(128,128,128) 粗剪轨、32×32×(1+4+4) 无损遮罩与引导轨...")
+            reframe_stage_dir = safe_dir_fn() / f"reframe_{ts}_{uuid.uuid4().hex[:6]}"
+            reframe_stage_dir.mkdir(parents=True, exist_ok=True)
+            staged_replace_ref: Path | None = None
+            replace_ref_raw = str(getattr(req, "reframe_replace_image", "") or "").strip()
+            if reframe_mode == "erase" and replace_ref_raw:
+                rep_src = Path(replace_ref_raw)
+                if not rep_src.is_file():
+                    raise RuntimeError("找不到替换参考图文件")
+                staged_replace_ref = reframe_stage_dir / f"replace_ref{rep_src.suffix.lower() or '.png'}"
+                shutil.copy2(rep_src, staged_replace_ref)
+            rf_req = ReframePrepareReq(
+                canvas_path=canvas_p,
+                mode=reframe_mode,
+                target_aspect=str(getattr(req, "reframe_target_aspect", "") or req.aspect or "16:9"),
+                mp=req.mp or "0.98",
+                size=req.size or "",
+                anchor_x=float(getattr(req, "reframe_anchor_x", 0.5) if getattr(req, "reframe_anchor_x", None) is not None else 0.5),
+                anchor_y=float(getattr(req, "reframe_anchor_y", 0.5) if getattr(req, "reframe_anchor_y", None) is not None else 0.5),
+                zoom=float(getattr(req, "reframe_zoom", 1.0) if getattr(req, "reframe_zoom", None) is not None else 1.0),
+                regions=list(getattr(req, "reframe_regions", None) or []),
+                mask_blend_band=int(getattr(req, "reframe_mask_blend_band", 24) if getattr(req, "reframe_mask_blend_band", None) is not None else 24),
+                scene_desc=str(getattr(req, "reframe_scene_desc", "") or ""),
+                target_desc=str(getattr(req, "reframe_target_desc", "") or ""),
+                seconds=float(req.seconds or 0.0),
+                replace_ref_image=str(staged_replace_ref) if staged_replace_ref else "",
+            )
+            prep_info = run_reframe_prepare_service(rf_req, work_dir=reframe_stage_dir)
+            target_size = str(prep_info["target_size"])
+            frames = int(prep_info["aligned_frames"])
+
+            pic1_p = str(getattr(req, "reframe_first_frame_path", "") or "").strip()
+            if pic1_p and Path(pic1_p).is_file():
+                if tasks is not None:
+                    tasks.log("复用用户已确认的首帧补全图")
+            elif bool(getattr(req, "reframe_auto_first_frame", True)):
+                pic1_p = ""
+                ff_res = run_reframe_first_frame_completion(
+                    prep_info,
+                    cfg,
+                    doc,
+                    seed=actual_seed,
+                    steps=6,
+                    allow_skip_if_missing=True,
+                    custom_first_frame_prompt=str(getattr(req, "reframe_first_frame_prompt", "") or ""),
+                    log_fn=(tasks.log if tasks is not None else None),
+                )
+                if ff_res.get("skipped"):
+                    if tasks is not None:
+                        tasks.log("提示：未检测到 H3-Image 首帧补全底座，跳过自动首帧补全，直接执行视频重绘。")
+                else:
+                    pic1_p = str(ff_res.get("first_frame_path") or "")
+                    if tasks is not None:
+                        tasks.log(f"首帧补全完成（{ff_res.get('elapsed_sec', 0)}s），等待显存释放后进入视频重绘...")
+                    _rf_time.sleep(3.0)
+            else:
+                pic1_p = ""
+
+            rf_refs = (
+                ([f"{pic1_p}:match"] if pic1_p else [])
+                + ([str(staged_replace_ref)] if staged_replace_ref else [])
+                + [str(prep_info["video1_guide_mp4"])]
+            )
+            if not prompt:
+                prompt = build_reframe_ref2va_prompt(
+                    mode=reframe_mode,
+                    scene_description=str(prep_info.get("scene_desc") or "a continuous realistic live-action scene"),
+                    target_description=str(prep_info.get("target_desc") or ""),
+                    has_picture_ref=bool(pic1_p),
+                    has_replace_ref=bool(staged_replace_ref),
+                )
+            elif not req.keep_raw_prompt and "<Video 1>" not in prompt:
+                prompt = build_reframe_ref2va_prompt(
+                    mode=reframe_mode,
+                    scene_description=prompt,
+                    target_description=str(prep_info.get("target_desc") or ""),
+                    has_picture_ref=bool(pic1_p),
+                    has_replace_ref=bool(staged_replace_ref),
+                )
+
+            eff_req = eff_req.model_copy(
+                update={
+                    "canvas_path": str(prep_info["rough_cut_mp4"]),
+                    "mask_path": str(prep_info["aligned_mask_mov"]),
+                    "ref_items": rf_refs,
+                    "denoise": 1.0,
+                    "diff_diffusion": "off",
+                    "mask_grow": 0,
+                    "mask_feather": 0,
+                    "mask_invert": False,
+                    "size": target_size,
+                    "aspect": "custom",
+                    "keep_raw_prompt": True,
+                }
+            )
+            if req.audio_mode in ("auto", "forced"):
+                if prep_info.get("has_audio"):
+                    audio_resolved = str(prep_info["rough_cut_mp4"])
+                else:
+                    audio_resolved = ""
+                    eff_req = eff_req.model_copy(update={"audio_mode": "generate"})
         if ffmpeg_inp:
             cmeta = probe_fn(Path(canvas_p))
             orig_cf = int(cmeta.get("nb_frames") or 0)
@@ -1152,26 +2292,39 @@ def _worker_gen_video(
             )
             tasks.log(f"实际随机种子：{actual_seed}" if orig_seed < 0 else f"固定种子：{actual_seed}")
 
-        rc = _execute_planned_tela_cmds(
-            plan,
-            cfg,
-            tela_out_path,
-            out_path,
-            is_staged,
-            stage1_log=f"▶ [阶段 1/2] 正在执行一采 + 潜空间二采 (SelfLift → {eff.get('stage2_size', '')}) ...",
-            stage2_log=f"▶ [阶段 2/2] 二采完成（显存已释放），接力执行像素后处理超分 (→ {eff.get('final_size', '')}) ...",
-        )
+        exec_exc: Exception | None = None
+        try:
+            rc = _execute_planned_tela_cmds(
+                plan,
+                cfg,
+                tela_out_path,
+                out_path,
+                is_staged,
+                stage1_log=f"▶ [阶段 1/2] 正在执行一采 + 潜空间二采 (SelfLift → {eff.get('stage2_size', '')}) ...",
+                stage2_log=f"▶ [阶段 2/2] 二采完成（显存已释放），接力执行像素后处理超分 (→ {eff.get('final_size', '')}) ...",
+            )
+        except Exception as exc:
+            exec_exc = exc
+            rc = -1
     finally:
         for sf in (*shot_staged_files, *inpaint_temp_files):
             try:
                 sf.unlink(missing_ok=True)
             except OSError:
                 pass
+        if reframe_stage_dir is not None:
+            shutil.rmtree(reframe_stage_dir, ignore_errors=True)
+    if exec_exc is not None:
+        _attach_preserved_stage1_and_raise(
+            "video", plan, req, eff, actual_seed, orig_seed, req.prompt.strip(),
+            f"视频生成失败：{exec_exc}", cause=exec_exc,
+        )
     if rc != 0 or not out_path.is_file():
         err = tasks.last_tela_error() if tasks is not None else ""
-        saved_s1 = str(plan.get("_preserved_stage1_path") or "").strip()
-        keep_note = f"（已保留阶段 1 视频：{Path(saved_s1).name}）" if saved_s1 else ""
-        raise RuntimeError(f"视频生成失败：{err or '请点击上方日志查看详情'}{keep_note}")
+        _attach_preserved_stage1_and_raise(
+            "video", plan, req, eff, actual_seed, orig_seed, req.prompt.strip(),
+            f"视频生成失败：{err or '请点击上方日志查看详情'}",
+        )
 
     if not is_dub and inpaint_trim_target > 0 and ffmpeg_inp:
         raw_out_meta = probe_fn(out_path)
@@ -1281,6 +2434,18 @@ def _worker_gen_video(
     }
     if meta_extra.get("split_clips"):
         res_vid["split_clips"] = meta_extra["split_clips"]
+    saved_s1_vid = str(plan.get("_preserved_stage1_path") or "").strip()
+    if saved_s1_vid:
+        s1_p = Path(saved_s1_vid)
+        res_vid["preserved_stage1"] = {
+            "path": str(s1_p),
+            "url": outputs_url(s1_p, Path(app_attr("OUTPUT_DIR", OUTPUT_DIR))),
+            "name": s1_p.name,
+        }
+        if plan.get("_stage2_verify_status") == "unverified":
+            res_vid["stage2_verify_status"] = "unverified"
+        if plan.get("_stage2_verify_warning"):
+            res_vid["stage2_verify_warning"] = str(plan["_stage2_verify_warning"])
     app_attr("_record_last_run", _record_last_run)(
         "video",
         checkpoint=effective_ckpt,
@@ -1545,6 +2710,7 @@ def _worker_gen_swap(
             tasks.log(f"第 2/2 步：启动 {eng_tag} ({target_size}, 片段={clip_dur:.1f}s) ...")
             tasks.log(f"实际随机种子：{actual_seed}" if orig_seed < 0 else f"固定种子：{actual_seed}")
 
+        exec_exc: Exception | None = None
         try:
             rc = _execute_planned_tela_cmds(
                 plan,
@@ -1555,13 +2721,22 @@ def _worker_gen_swap(
                 stage1_log=f"▶ [阶段 1/2] 正在执行换人一采 + 潜空间二采 (SelfLift → {eff.get('stage2_size', '')}) ...",
                 stage2_log=f"▶ [阶段 2/2] 二采完成（显存已释放），接力执行像素后处理超分 (→ {eff.get('final_size', '')}) ...",
             )
+        except Exception as exc:
+            exec_exc = exc
+            rc = -1
         finally:
             guide_input_path.unlink(missing_ok=True)
+        if exec_exc is not None:
+            _attach_preserved_stage1_and_raise(
+                "swap", plan, req, eff, actual_seed, orig_seed, final_prompt,
+                f"换人渲染失败：{exec_exc}", cause=exec_exc,
+            )
         if rc != 0 or not out_path.is_file():
             err = tasks.last_tela_error() if tasks is not None else ""
-            saved_s1 = str(plan.get("_preserved_stage1_path") or "").strip()
-            keep_note = f"（已保留阶段 1 视频：{Path(saved_s1).name}）" if saved_s1 else ""
-            raise RuntimeError(f"换人渲染失败：{err or '请点击上方日志查看详情'}{keep_note}")
+            _attach_preserved_stage1_and_raise(
+                "swap", plan, req, eff, actual_seed, orig_seed, final_prompt,
+                f"换人渲染失败：{err or '请点击上方日志查看详情'}",
+            )
     except BaseException:
         orig_ref_path.unlink(missing_ok=True)
         guide_input_path.unlink(missing_ok=True)
@@ -1636,7 +2811,7 @@ def _worker_gen_swap(
         quant=str(cfg.get("text_quant") or ""),
         name=out_path.stem,
     )
-    return {
+    res_sw: dict[str, Any] = {
         "kind": "swap",
         "path": str(out_path),
         "url": out_url,
@@ -1647,6 +2822,19 @@ def _worker_gen_swap(
         "size": actual_size,
         "seed": actual_seed,
     }
+    saved_s1_sw = str(plan.get("_preserved_stage1_path") or "").strip()
+    if saved_s1_sw:
+        s1_p = Path(saved_s1_sw)
+        res_sw["preserved_stage1"] = {
+            "path": str(s1_p),
+            "url": outputs_url(s1_p, Path(app_attr("OUTPUT_DIR", OUTPUT_DIR))),
+            "name": s1_p.name,
+        }
+        if plan.get("_stage2_verify_status") == "unverified":
+            res_sw["stage2_verify_status"] = "unverified"
+        if plan.get("_stage2_verify_warning"):
+            res_sw["stage2_verify_warning"] = str(plan["_stage2_verify_warning"])
+    return res_sw
 
 
 def _worker_gen_upscale(
@@ -1683,7 +2871,17 @@ def _worker_gen_upscale(
         if not is_relay:
             tasks.log(f"实际随机种子：{actual_seed}" if orig_seed < 0 else f"固定种子：{actual_seed}")
 
-    rc = _execute_planned_tela_cmds(plan, cfg, tela_out_path, out_path, is_staged)
+    rc = _execute_planned_tela_cmds(
+        plan,
+        cfg,
+        tela_out_path,
+        out_path,
+        is_staged,
+        tela_caps=doc.get("tela_caps") if isinstance(doc, dict) else None,
+        relayvsr_chunk_mode=str(getattr(req, "relayvsr_chunk_mode", "auto") or "auto"),
+        relayvsr_chunk_sec=float(getattr(req, "relayvsr_chunk_sec", 30.0) or 30.0),
+        relayvsr_chunk_overlap_frames=int(getattr(req, "relayvsr_chunk_overlap_frames", 0) or 0),
+    )
     if rc != 0 or not out_path.is_file():
         err = tasks.last_tela_error() if tasks is not None else ""
         raise RuntimeError(f"高清超分失败：{err or '请点击上方日志查看详情'}")
@@ -1805,6 +3003,10 @@ def _broadcast_queue_change(snap: dict[str, Any]) -> None:
         if aborted is not None:
             payload["auto_shutdown"] = aborted
     tasks = app_attr("TASKS", None)
+    if snap.get("history_save_error"):
+        payload["history_save_error"] = snap["history_save_error"]
+        if tasks is not None:
+            tasks.log(f"⚠ {snap['history_save_error']}（队列将继续执行后续任务，记录已暂存内存待重试）")
     if tasks is not None:
         tasks._broadcast(payload)
 
@@ -1889,11 +3091,20 @@ def _enqueue_render_batch(
     ).strip()
 
     resolve_seed_fn = app_attr("_resolve_runtime_seed", _resolve_runtime_seed)
+    seed_mode_norm = str(req.batch_seed_mode or "random").strip().lower()
     batch_specs: list[dict[str, Any]] = []
     used_seeds: set[int] = set()
     for idx, seed_val in enumerate(seeds, 1):
         actual_seed = resolve_seed_fn(seed_val, avoid=used_seeds)
         used_seeds.add(actual_seed)
+        if total > 1 and seed_mode_norm == "increment":
+            item_requested_seed = actual_seed
+        elif total > 1 and seed_mode_norm == "same":
+            item_requested_seed = orig_requested_seed if orig_requested_seed < 0 else actual_seed
+        elif total > 1:
+            item_requested_seed = -1
+        else:
+            item_requested_seed = orig_requested_seed
         item_req = req.model_copy(
             deep=True,
             update={
@@ -1902,7 +3113,7 @@ def _enqueue_render_batch(
                 "batch_seed_mode": req.batch_seed_mode,
             },
         )
-        reuse_params = {**item_req.model_dump(mode="json"), "seed": orig_requested_seed}
+        reuse_params = {**item_req.model_dump(mode="json"), "seed": item_requested_seed}
         title = base_title
         if total > 1:
             seed_tag = f"seed={actual_seed}"
@@ -1911,12 +3122,13 @@ def _enqueue_render_batch(
             "kind": kind,
             "title": title,
             "target_fn": worker_fn,
-            "target_args": (item_req, cfg, doc, orig_requested_seed),
+            "target_args": (item_req, cfg, doc, item_requested_seed),
             "params": reuse_params,
             "prompt": prompt_preview,
             "out_name": str(item_req.out_name or ""),
             "seed": actual_seed,
             "seed_mode": str(req.batch_seed_mode or "random"),
+            "batch_base_seed": orig_requested_seed,
             "batch_group": batch_group,
             "batch_index": idx,
             "batch_total": total,
@@ -1934,13 +3146,19 @@ def _enqueue_render_batch(
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         raise
 
-    return {
+    sd_snap = sd_ctrl.snapshot() if sd_ctrl is not None else {}
+    res_payload: dict[str, Any] = {
         "ok": True,
         "queued": len(queued_tasks),
         "tasks": queued_tasks,
         "queue": queue_ctrl.snapshot(),
-        "auto_shutdown": sd_ctrl.snapshot() if sd_ctrl is not None else {},
+        "auto_shutdown": sd_snap,
     }
+    if sd_snap.get("cancel_failed"):
+        res_payload["auto_shutdown_warning"] = (
+            f"新任务已入队，但撤销系统定时关机失败：{sd_snap.get('command_error') or '请立即重试取消'}"
+        )
+    return res_payload
 
 
 def rerun_history_task(task_id: str) -> dict[str, Any]:

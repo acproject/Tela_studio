@@ -48,7 +48,7 @@ class LinuxLauncherAndIntegrityTests(unittest.TestCase):
 
         boot_txt = sh_boot.read_text(encoding="utf-8")
         self.assertTrue(boot_txt.startswith("#!/usr/bin/env bash"))
-        self.assertIn("v0.5.7", boot_txt)
+        self.assertIn("v0.5.9", boot_txt)
         self.assertIn("python3.13", boot_txt)
         self.assertIn("PIL", boot_txt)
         for cand in ("tela-linux-x86_64-cu134", "tela-linux-x86_64-cu128", "tela-linux-x86_64", "tela"):

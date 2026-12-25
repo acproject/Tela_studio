@@ -184,7 +184,7 @@ export function pickFile(target) {
   const isShotRm = target.startsWith('shotRefmod:');
   inp.multiple = (target === 'vidMulti' || target === 'imgRef' || target === 'swapExtra' || target === 'refmodSrc' || target === 'shotsGlobalRef' || target === 'shotsGlobalAudio' || isShotRm);
   if (target === 'comfyJson') inp.accept = '.json,application/json';
-  else if (target === 'swapVid' || target === 'vidCanvas' || target === 'vidDetectCuts' || target === 'vidExtend' || target === 'vidDub') inp.accept = '.mp4,.mov,.mkv,.webm,.avi,video/*';
+  else if (target === 'swapVid' || target === 'vidCanvas' || target === 'vidDetectCuts' || target === 'vidExtend' || target === 'vidDub') inp.accept = '.mp4,.mov,.mkv,.webm,.avi,.m4v,.mpg,.mpeg,.ts,.mts,.flv,.wmv,video/*';
   else if (target === 'vidMask') inp.accept = 'image/*,video/*';
   else if (target === 'vidAudio' || target === 'shotsGlobalAudio') inp.accept = '.wav,.mp3,.m4a,.flac,.ogg,audio/*';
   else if (target === 'shotsGlobalRef') inp.accept = 'image/*,.wav,.mp3,.m4a,.flac,.ogg,audio/*';
@@ -204,7 +204,7 @@ export function classifyDroppedFile(f) {
   const mime = (f?.type || '').toLowerCase();
   const name = (f?.name || '').toLowerCase();
   if (name.endsWith('.json') || mime === 'application/json') return 'json';
-  if (mime.startsWith('video/') || /\.(mp4|mov|mkv|webm|avi)$/.test(name)) return 'video';
+  if (mime.startsWith('video/') || /\.(mp4|mov|mkv|webm|avi|m4v|mpg|mpeg|ts|mts|flv|wmv)$/.test(name)) return 'video';
   if (mime.startsWith('audio/') || /\.(wav|mp3|m4a|flac|ogg|aac)$/.test(name)) return 'audio';
   if (mime.startsWith('image/') || /\.(png|jpe?g|webp|bmp|gif|tiff?|avif)$/.test(name)) return 'image';
   return 'other';
@@ -280,17 +280,27 @@ export function bindDropZones() {
     if (activeDrop) { activeDrop.classList.remove('dragover', 'drag-over'); activeDrop = null; }
   };
   const findDropTarget = (node) => {
-    if (activeRefDrag) return null;
-    const swapExtraDrop = node?.closest?.('#bSwapExtraWrap, #pSwapExtraWrap');
+    const el = (node && (node.nodeType === 1 || typeof node.closest === 'function')) ? node : node?.parentElement;
+    if (!el || activeRefDrag) return null;
+    const swapExtraDrop = el.closest?.('#bSwapExtraWrap, #pSwapExtraWrap');
     if (swapExtraDrop) return { drop: swapExtraDrop, target: 'swapExtra', cls: 'drag-over' };
-    const shotsGlobalDrop = node?.closest?.('#bShotsGlobalRefsBox, #pShotsGlobalRefsBox');
+    const shotsGlobalDrop = el.closest?.('#bShotsGlobalRefsBox, #pShotsGlobalRefsBox');
     if (shotsGlobalDrop) return { drop: shotsGlobalDrop, target: 'shotsGlobalRef', cls: 'drag-over' };
-    const drop = node?.closest?.('.drop[onclick*="pickFile("]');
-    if (!drop) return null;
-    const m = (drop.getAttribute('onclick') || '').match(/pickFile\('([^']+)'\)/);
-    return m ? { drop, target: m[1], cls: 'dragover' } : null;
+    const drop = el.closest?.('.drop[onclick*="pickFile("]');
+    if (drop) {
+      const m = (drop.getAttribute('onclick') || '').match(/pickFile\('([^']+)'\)/);
+      return m ? { drop, target: m[1], cls: 'dragover' } : null;
+    }
+    const rfDrop = el.closest?.('.rf-canvas-wrap')
+      || el.closest?.('.rf-panel')
+      || ((state.video.reframeMode === 'outpaint' || state.video.reframeMode === 'erase') ? el.closest?.('#bv-inp-box, #pv-inp-box') : null);
+    if (rfDrop) return { drop: rfDrop, target: 'vidCanvas', cls: 'dragover' };
+    return null;
   };
-  const hasFiles = (dt) => !activeRefDrag && !!dt && Array.from(dt.types || []).includes('Files');
+  const hasFiles = (dt) => !activeRefDrag && !!dt && (
+    Array.from(dt.types || []).some(t => t === 'Files' || t === 'application/x-moz-file')
+    || Array.from(dt.items || []).some(it => it?.kind === 'file')
+  );
 
   document.addEventListener('dragenter', (e) => {
     if (!hasFiles(e.dataTransfer)) return;
@@ -411,6 +421,8 @@ export function applyUploadedFile(target, d) {
     state.video.singlePath = d.path; state.video.singleUrl = d.url; state.video.singleThumbUrl = d.thumb_url || buildThumbUrl(d.url, '', 360); state.video.singleName = d.orig_name; state.video.singleMeta = d.meta || null;
     invokeAction('renderVidDrops');
     applySuggestedMediaAspect('video', d.meta, d.url);
+    invokeAction('renderBeginnerPresetDocks');
+    invokeAction('schedulePreview', true);
   } else if (target === 'vidMulti') {
     const imgCount = state.video.multiItems.filter(x => x.media_type === 'image').length;
     const vidCount = state.video.multiItems.filter(x => x.media_type === 'video').length;
@@ -474,10 +486,19 @@ export function applyUploadedFile(target, d) {
   } else if (target === 'vidAudio') {
     state.video.audioPath = d.path; state.video.audioName = d.orig_name;
     document.getElementById('pvAudioBtn').textContent = d.orig_name;
+  } else if (target === 'reframeRef') {
+    state.video.reframeRefImagePath = d.path;
+    state.video.reframeRefImageUrl = d.url;
+    state.video.reframeRefImageThumbUrl = d.thumb_url || buildThumbUrl(d.url, '', 360);
+    state.video.reframeRefImageName = d.orig_name;
+    invokeAction('onReframeReplaceRefChanged');
   } else if (target === 'vidCanvas') {
     state.video.canvasPath = d.path; state.video.canvasUrl = d.url; state.video.canvasThumbUrl = d.thumb_url || buildThumbUrl(d.url, '', 360); state.video.canvasName = d.orig_name;
     invokeAction('renderInpaintDrops', 'video');
-    applySuggestedMediaAspect('video', d.meta, d.url);
+    invokeAction('onReframeCanvasChanged');
+    if (!(state.video.submode === 'inpaint' && state.video.reframeMode === 'outpaint')) {
+      applySuggestedMediaAspect('video', d.meta, d.url);
+    }
   } else if (target === 'vidMask') {
     state.video.maskPath = d.path; state.video.maskUrl = d.url; state.video.maskThumbUrl = d.thumb_url || buildThumbUrl(d.url, '', 360); state.video.maskName = d.orig_name;
     invokeAction('renderInpaintDrops', 'video');
@@ -510,13 +531,14 @@ export function applyUploadedFile(target, d) {
     invokeAction('applyDetectedCutsFromVideo', d.path);
     return;
   } else if (target === 'upscaleInput') {
-    state.upscale.inputPath = d.path;
-    state.upscale.inputUrl = d.url;
-    state.upscale.inputThumbUrl = d.thumb_url || buildThumbUrl(d.url, '', 360);
-    state.upscale.inputName = d.orig_name;
-    state.upscale.inputMediaType = d.media_type || (/\.(mp4|mov|mkv|webm|avi)$/i.test(d.orig_name || '') ? 'video' : 'image');
-    state.upscale.inputMeta = d.meta || null;
-    invokeAction('renderUpscaleDrops');
+    invokeAction('setUpscaleInput', {
+      path: d.path,
+      url: d.url,
+      thumbUrl: d.thumb_url || buildThumbUrl(d.url, '', 360),
+      name: d.orig_name,
+      mediaType: d.media_type || (/\.(mp4|mov|mkv|webm|avi)$/i.test(d.orig_name || '') ? 'video' : 'image'),
+      meta: d.meta || null,
+    });
   }
   invokeAction('updateCli');
 }

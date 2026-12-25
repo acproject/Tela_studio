@@ -294,9 +294,10 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   background: rgba(255, 255, 255, 0.96); backdrop-filter: blur(10px);
   border: 1px solid var(--line); box-shadow: var(--sh-sm);
 }
-@media (max-width: 1620px) { .p-rail { margin: 10px 22px 0; } }
-@media (max-width: 1180px) { .p-rail { margin: 10px 16px 0; } }
-@media (max-width: 960px) { .p-rail { margin: 8px 12px 0; } }
+@media (max-width: 1620px) { .p-rail { margin: 10px 38px 0 22px; } }
+@media (max-width: 1680px) { .p-layout { padding-right: 38px; } }
+@media (max-width: 1180px) { .p-rail { margin: 10px 38px 0 16px; } }
+@media (max-width: 960px) { .p-rail { margin: 8px 38px 0 12px; } }
 .rail-cap { font-size: 11.5px; font-weight: 700; color: var(--ink-3); padding: 0 6px 0 3px; white-space: nowrap; flex-shrink: 0; }
 .rail-btn {
   border: 1px solid transparent; background: transparent; padding: 5px 6px; border-radius: 9px;

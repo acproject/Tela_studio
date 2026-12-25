@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 from typing import Any
+from urllib.parse import unquote, urlparse
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
@@ -81,37 +82,53 @@ def _resolve_allowed_file(raw_path: str = "", *, kind: str = "", rel: str = "") 
     up_dir = Path(app_attr("UPLOAD_DIR", UPLOAD_DIR)).resolve()
     root_dir = Path(app_attr("ROOT_DIR", ROOT_DIR)).resolve()
 
-    s = str(raw_path or "").strip().split("?", 1)[0].split("#", 1)[0].strip()
+    raw = str(raw_path or "").strip()
     kind_key = str(kind or "").strip().lower()
     rel_clean = str(rel or "").strip().lstrip("/\\")
 
-    if not s:
+    if not raw:
         folder = KIND_TO_FOLDER.get(kind_key, "")
         if not folder or not rel_clean:
             raise HTTPException(status_code=403, detail="禁止访问受限目录或无效文件路径")
+        if ".." in Path(rel_clean).parts:
+            raise HTTPException(status_code=403, detail="禁止导出输出/上传目录以外的文件")
         cand = (out_dir / folder / rel_clean).resolve()
+    elif raw.lower().startswith(("http://", "https://")):
+        parsed = urlparse(raw)
+        url_path = parsed.path.replace("\\", "/")
+        if not url_path.lower().startswith("/outputs/"):
+            raise HTTPException(status_code=403, detail="禁止导出输出/上传目录以外的文件")
+        rel_part = unquote(url_path[len("/outputs/"):]).lstrip("/\\")
+        cand = (out_dir / rel_part).resolve()
     else:
-        s_slash = s.replace("\\", "/")
-        s_low = s_slash.lower()
-        p_raw = Path(s)
-        if s_low.startswith("/outputs/") or s_low.startswith("outputs/"):
-            rel_part = s_slash.lstrip("/")[len("outputs/"):]
-            cand = (out_dir / rel_part).resolve()
-        elif p_raw.is_absolute():
+        raw_slash = raw.replace("\\", "/")
+        raw_low = raw_slash.lower()
+        p_raw = Path(raw)
+        is_outputs_url = raw_low.startswith("outputs/") or (
+            raw_low.startswith("/outputs/") and not p_raw.is_file()
+        )
+        if p_raw.is_absolute() and not is_outputs_url:
+            # Local absolute filesystem path: do not strip '#' or URL-decode.
             cand = p_raw.resolve()
+        elif is_outputs_url:
+            # Media URL path: strip query/fragment and URL-decode once.
+            url_only = raw.split("?", 1)[0].split("#", 1)[0].strip().replace("\\", "/")
+            rel_part = unquote(url_only.lstrip("/")[len("outputs/"):]).lstrip("/\\")
+            cand = (out_dir / rel_part).resolve()
         else:
-            if Path(s).suffix.lower() not in _ALLOWED_MEDIA_EXTS:
+            # Relative filesystem path: preserve '#' verbatim and do not URL-decode.
+            if Path(raw).suffix.lower() not in _ALLOWED_MEDIA_EXTS:
                 raise HTTPException(status_code=403, detail="仅支持导出合法媒体格式文件")
-            if ".." in Path(s).parts or (root_dir / s).exists():
-                cand = (root_dir / s).resolve()
+            if ".." in Path(raw).parts or (root_dir / raw).exists():
+                cand = (root_dir / raw).resolve()
             else:
                 folder = KIND_TO_FOLDER.get(kind_key, "")
-                if folder and (out_dir / folder / s).is_file():
-                    cand = (out_dir / folder / s).resolve()
-                elif (out_dir / s).is_file():
-                    cand = (out_dir / s).resolve()
-                elif (up_dir / s).is_file():
-                    cand = (up_dir / s).resolve()
+                if folder and (out_dir / folder / raw).is_file():
+                    cand = (out_dir / folder / raw).resolve()
+                elif (out_dir / raw).is_file():
+                    cand = (out_dir / raw).resolve()
+                elif (up_dir / raw).is_file():
+                    cand = (up_dir / raw).resolve()
                 else:
                     raise HTTPException(status_code=403, detail="禁止访问输出/上传目录以外的相对路径")
 

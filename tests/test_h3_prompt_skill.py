@@ -6,8 +6,10 @@ All LLM HTTP calls are mocked via unittest.mock.patch; zero external API request
 from __future__ import annotations
 
 from pathlib import Path
+import json
 import shutil
 import tempfile
+import types
 import unittest
 from unittest.mock import patch
 
@@ -468,6 +470,165 @@ class H3PromptSkillTests(unittest.TestCase):
         for res in (r_t2i, r_multi, r_facefix, r_inpaint):
             self.assertNotIn("skill_id", res)
             self.assertNotIn("h3_validation", res)
+
+    def test_multi_image_routing_modifiers_anchors_cache_and_extra_refs(self):
+        # 1. video_standard / video_base with 2+ images routes to Ref2VA
+        for mode in ("video_standard", "video_base"):
+            r = h3_skill.resolve_h3_skill_route(mode=mode, image_count=2)
+            self.assertIsNotNone(r)
+            self.assertEqual(r.h3_input_mode, "Ref2VA")
+            self.assertFalse(r.requires_alignment_line)
+
+        with tempfile.TemporaryDirectory() as td:
+            out_dir = Path(td)
+            up_dir = out_dir / "uploads"
+            up_dir.mkdir(parents=True)
+            p1, p2, p3 = up_dir / "p1.png", up_dir / "p2.png", up_dir / "p3.png"
+            c_img, f_img, l_img = up_dir / "canvas.png", up_dir / "first.png", up_dir / "last.png"
+            v_file = up_dir / "guide.mp4"
+            for fp in (p1, p2, p3, c_img, f_img, l_img, v_file):
+                fp.write_bytes(_TINY_PNG)
+
+            captured_invoke: list[dict] = []
+
+            def fake_invoke(cfg, **kwargs):
+                captured_invoke.append(kwargs)
+                return _valid_ref_prompt(), "Local Agent (gemini-4-hydrogen)"
+
+            with (
+                patch.object(studio_app, "OUTPUT_DIR", out_dir),
+                patch.object(studio_app, "load_config", return_value=_mock_cfg()),
+                patch.object(studio_app, "_invoke_llm_chat", side_effect=fake_invoke),
+            ):
+                # 2. run_ai_write_prompt: strips :match/:max/:prompt, attaches all 3 images + optional anchors, returns used_model
+                res_mr = studio_app.api_ai_write_prompt(
+                    studio_app.AiWritePromptReq(
+                        mode="video_multiref",
+                        images=[f"{p1}:match", f"{p2}:max:prompt", str(p3)],
+                        first_frame_image=f"{f_img}:match",
+                        last_frame_image=str(l_img),
+                        user_text="Three subjects walking together",
+                        seconds=5.0,
+                    )
+                )
+                self.assertEqual(res_mr["h3_input_mode"], "Ref2VA")
+                self.assertEqual(res_mr["model"], "Local Agent (gemini-4-hydrogen)")
+                mr_sys = captured_invoke[-1]["messages"][0]["content"]
+                self.assertIn("ALL 3 attached reference images (<Picture 1>, <Picture 2>, <Picture 3>)", mr_sys)
+                mr_user = captured_invoke[-1]["messages"][1]["content"]
+                mr_imgs = [part for part in mr_user if part.get("type") == "image_url"]
+                self.assertEqual(len(mr_imgs), 5)  # 3 refs + first + last
+                mr_texts = "\n".join(part["text"] for part in mr_user if part.get("type") == "text")
+                self.assertIn("Total attached <Picture> reference images: 3", mr_texts)
+                self.assertIn("--first-frame", mr_texts)
+                self.assertIn("--last-frame", mr_texts)
+
+                # 3. run_ai_write_prompt: image inpaint with canvas_image only (no refs, no draft)
+                res_inp = studio_app.api_ai_write_prompt(
+                    studio_app.AiWritePromptReq(
+                        mode="image",
+                        images=[],
+                        canvas_image=f"{c_img}:prompt",
+                        image_submode="inpaint",
+                        user_text="",
+                    )
+                )
+                self.assertTrue(res_inp["ok"])
+                inp_texts = "\n".join(part["text"] for part in captured_invoke[-1]["messages"][1]["content"] if part.get("type") == "text")
+                self.assertIn("Base image to edit (--canvas", inp_texts)
+
+                # 4. run_ai_write_prompt: image mode with 3 refs enforces inspecting ALL 3
+                studio_app.api_ai_write_prompt(
+                    studio_app.AiWritePromptReq(
+                        mode="image",
+                        images=[str(p1), str(p2), str(p3)],
+                        user_text="Three subjects group shot",
+                    )
+                )
+                img_sys = captured_invoke[-1]["messages"][0]["content"]
+                self.assertIn("incorporate ALL 3 attached references", img_sys)
+
+                # 5. run_polish_prompt: Ref2VA with image_count=3 enumerates exact <Picture 1..3>
+                studio_app.api_polish_prompt(
+                    studio_app.PolishPromptReq(
+                        mode="video_multiref",
+                        raw_text="Three subjects talking",
+                        image_count=3,
+                        seconds=5.0,
+                    )
+                )
+                pol_sys = captured_invoke[-1]["messages"][0]["content"]
+                self.assertIn("ALL 3 attached images (<Picture 1>, <Picture 2>, <Picture 3>)", pol_sys)
+
+            # 6. _image_to_data_uri creates missing outputs/cache directory automatically
+            cache_dir = out_dir / "cache"
+            self.assertFalse(cache_dir.exists())
+            big_img = up_dir / "big.bmp"
+            big_img.write_bytes(b"BM" + b"\x00" * 1024)
+
+            def fake_ff(cmd, **kwargs):
+                Path(cmd[-1]).write_bytes(_TINY_PNG)
+                return types.SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+
+            with (
+                patch.object(studio_app, "OUTPUT_DIR", out_dir),
+                patch.object(studio_app, "find_tool", return_value="ffmpeg"),
+                patch.object(studio_app.subprocess, "run", side_effect=fake_ff),
+            ):
+                uri = studio_app._image_to_data_uri(big_img)
+            self.assertTrue(uri.startswith("data:image/jpeg;base64,"))
+            self.assertTrue(cache_dir.is_dir())
+
+            # 7. run_swap_watch_prompt + _compose_six_section with outfit + prop + bg preserves ZERO <Subject 2> and emits extra_refs
+            watch_json = json.dumps({
+                "char_type": "realistic",
+                "is_turnaround": False,
+                "target_desc": "",
+                "style": "live-action footage",
+                "scene": "bright studio",
+                "scene_bg": "warm neon alley at night with wet pavement",
+                "extra_refs": [
+                    {"pic": 2, "desc": "crimson embroidered silk jacket"},
+                    {"pic": 3, "desc": "glowing jade sword held in the right hand"},
+                ],
+                "cast": [{"pic": 1, "desc": "young warrior with dark tied hair"}],
+                "shots": [{"framing": "medium shot", "camera": "steady track", "action": "walks forward", "sound": "footsteps"}],
+                "soundscape": "rain ambience",
+                "music": "N/A",
+            })
+            watch_captured: list[dict] = []
+
+            def fake_watch_invoke(cfg, **kwargs):
+                watch_captured.append(kwargs)
+                return watch_json, "Local Agent (gemini-4-hydrogen)"
+
+            with (
+                patch.object(studio_app, "OUTPUT_DIR", out_dir),
+                patch.object(studio_app, "load_config", return_value=_mock_cfg()),
+                patch.object(studio_app, "_image_to_data_uri", return_value="data:image/png;base64,AA=="),
+                patch.object(studio_app, "_video_frames_to_data_uri", return_value="data:image/png;base64,AA=="),
+                patch.object(studio_app, "_invoke_llm_chat", side_effect=fake_watch_invoke),
+            ):
+                res_w = studio_app.run_swap_watch_prompt(
+                    studio_app.SwapWatchReq(
+                        role_image=str(p1),
+                        guide_video=str(v_file),
+                        extra_images=[str(p2), str(p3), str(c_img)],
+                        extra_ref_roles=["outfit", "prop", "bg"],
+                        prompt_style="h3_6section",
+                    )
+                )
+            w_sys = watch_captured[0]["messages"][0]["content"]
+            self.assertIn('"extra_refs"', w_sys)
+            self.assertIn('"scene_bg"', w_sys)
+            self.assertIn("ZERO <Subject 2>", w_sys)
+            w_prompt = res_w["prompt"]
+            self.assertNotIn("<Subject 2>", w_prompt)
+            self.assertIn("Replace the background in <Video 1> with <Picture 4>.", w_prompt)
+            self.assertIn("crimson embroidered silk jacket", w_prompt)
+            self.assertIn("glowing jade sword held in the right hand", w_prompt)
+            self.assertIn("<Picture 2> (outfit, clothing, and wearable styling details for <Subject 1>): reference_preserved", w_prompt)
+            self.assertIn("<Picture 3> (handheld or interactive prop/object details): reference_preserved", w_prompt)
 
 
 if __name__ == "__main__":

@@ -14,6 +14,7 @@ import subprocess
 import time
 from typing import Any
 from urllib.parse import urlparse
+import uuid
 
 from fastapi import HTTPException
 import requests
@@ -52,6 +53,7 @@ from studio.schemas import (
     SwapWatchReq,
 )
 from studio.services.local_ai_agent import (
+    detect_cli_meta_error,
     discover_local_ai_agents,
     local_agent_configured,
     normalize_llm_provider,
@@ -143,6 +145,15 @@ def _parse_comfy_workflow_json(raw_json: str, models_dir: str = "", gpu_cc: int 
             # Map common UI widget positions to semantic keys
             if ctype == "ManualSigmas" and wvals:
                 inputs["sigmas"] = wvals[0]
+            elif ctype == "SplitSigmas" and wvals:
+                inputs["step"] = wvals[0]
+                for link_in in (n.get("inputs") or []):
+                    if isinstance(link_in, dict) and link_in.get("name") == "sigmas" and link_in.get("link") is not None:
+                        inputs["sigmas_link"] = link_in.get("link")
+            elif ctype == "DisableNoise":
+                inputs["_disable_noise"] = True
+            elif ctype == "MiniMaxH3LoRACompatibilityLoaderT8Advanced" and wvals:
+                inputs["_t8_widgets"] = wvals
             elif ctype == "BlockSparseAttention" and len(wvals) >= 5:
                 inputs["selection"] = wvals[0]
                 inputs["selection.tau"] = wvals[1]
@@ -207,6 +218,13 @@ def _parse_comfy_workflow_json(raw_json: str, models_dir: str = "", gpu_cc: int 
         "seconds": 15,
         "text_encoder": "",
         "seed": -1,
+        "dual_pass_enabled": False,
+        "dual_pass_split_step": 0,
+        "dual_pass_sampler": "euler",
+        "dual_pass_spark_mode": "off",
+        "dual_pass_lora": "none",
+        "dual_pass_lora_strength": 1.0,
+        "dual_pass_extra_loras": [],
     }
     highlights: list[dict[str, str]] = []
     mapped_notes: list[str] = []
@@ -239,21 +257,102 @@ def _parse_comfy_workflow_json(raw_json: str, models_dir: str = "", gpu_cc: int 
                 return _resolve_scalar(s_in["values.a"])
         return val
 
-    # 1. ManualSigmas (pick primary first-pass starting >= 0.90; ignore 2nd-pass denoise sigmas!)
-    sigma_candidates: list[tuple[float, str, str]] = []
+    # Map UI-format link IDs to source node IDs for SplitSigmas resolution
+    ui_link_src: dict[Any, str] = {}
+    if isinstance(doc.get("links"), list):
+        for lk in doc["links"]:
+            if isinstance(lk, list) and len(lk) >= 2:
+                ui_link_src[lk[0]] = str(lk[1])
+
+    # 1. ManualSigmas + SplitSigmas / Stitched dual ManualSigmas + DisableNoise
+    sigma_by_nid: dict[str, tuple[str, list[float], str]] = {}
+    sigma_candidates: list[tuple[float, str, str, list[float], str]] = []
+    has_disable_noise = any(n.get("class_type") == "DisableNoise" for n in nodes.values())
     for nid, n in nodes.items():
         if n.get("class_type") == "ManualSigmas":
             raw_s = str((n.get("inputs") or {}).get("sigmas") or "").strip()
             title = str((n.get("_meta") or {}).get("title") or f"节点#{nid}")
             try:
                 norm_s = validate_knots_csv(raw_s)
-                first_v = float(norm_s.split(",")[0])
-                sigma_candidates.append((first_v, norm_s, title))
+                vals = [float(x) for x in norm_s.split(",")]
+                first_v = vals[0]
+                sigma_by_nid[nid] = (norm_s, vals, title)
+                sigma_candidates.append((first_v, norm_s, title, vals, nid))
             except Exception:
                 pass
-    if sigma_candidates:
+
+    dp_matched = False
+    # Case A: SplitSigmas referencing a ManualSigmas node
+    for nid, n in nodes.items():
+        if n.get("class_type") != "SplitSigmas":
+            continue
+        inp = n.get("inputs") or {}
+        try:
+            sp_step = int(_resolve_scalar(inp.get("step")))
+        except (TypeError, ValueError):
+            continue
+        src_nid = ""
+        sig_ref = inp.get("sigmas")
+        if isinstance(sig_ref, list) and sig_ref:
+            src_nid = str(sig_ref[0])
+        elif inp.get("sigmas_link") in ui_link_src:
+            src_nid = ui_link_src[inp["sigmas_link"]]
+        target = sigma_by_nid.get(src_nid)
+        if not target:
+            continue
+        t_norm, t_vals, t_title = target
+        t_steps = len(t_vals) - 1
+        if 1 <= sp_step < t_steps and t_vals[0] >= 0.90:
+            extracted["knots"] = t_norm
+            extracted["steps"] = t_steps
+            extracted["dual_pass_enabled"] = True
+            extracted["dual_pass_split_step"] = sp_step
+            if t_title and t_title != "ManualSigmas":
+                suggested_name = t_title.replace("{", "(").replace("}", ")")
+            highlights.append({
+                "key": "同分辨率双采",
+                "value": f"{sp_step}+{t_steps - sp_step} 步 · 分界 σ={t_vals[sp_step]:g} (SplitSigmas)",
+            })
+            dp_matched = True
+            break
+
+    # Case B: Stitched dual ManualSigmas + DisableNoise (head end ~= tail start)
+    if not dp_matched and has_disable_noise and len(sigma_candidates) >= 2:
+        p1_cands = [c for c in sigma_candidates if c[3][0] >= 0.90 and c[3][-1] > 0.0 and len(c[3]) >= 2]
+        p2_cands = [c for c in sigma_candidates if c[3][-1] == 0.0 and 0.0 < c[3][0] < 1.0 and len(c[3]) >= 2]
+        for _, _, p1_title, p1_vals, p1_nid in sorted(p1_cands, key=lambda x: x[0], reverse=True):
+            p1_end = p1_vals[-1]
+            p2_hit = next(
+                (c for c in p2_cands if c[4] != p1_nid and abs(c[3][0] - p1_end) <= 0.015),
+                None,
+            )
+            if p2_hit is None:
+                continue
+            _, _, p2_title, p2_vals, _ = p2_hit
+            stitched_vals = p1_vals + p2_vals[1:]
+            stitched_raw = ",".join(f"{v:g}" for v in stitched_vals)
+            try:
+                norm_stitched = validate_knots_csv(stitched_raw)
+            except Exception:
+                continue
+            sp_step = len(p1_vals) - 1
+            total_steps = len(stitched_vals) - 1
+            extracted["knots"] = norm_stitched
+            extracted["steps"] = total_steps
+            extracted["dual_pass_enabled"] = True
+            extracted["dual_pass_split_step"] = sp_step
+            if p1_title and p1_title != "ManualSigmas":
+                suggested_name = p1_title.replace("{", "(").replace("}", ")")
+            highlights.append({
+                "key": "同分辨率双采",
+                "value": f"{sp_step}+{total_steps - sp_step} 步 · 分界 σ={p1_end:g} (已拼接「{p1_title}」+「{p2_title}」)",
+            })
+            dp_matched = True
+            break
+
+    if not dp_matched and sigma_candidates:
         sigma_candidates.sort(key=lambda x: x[0], reverse=True)
-        top_first, top_knots, top_title = sigma_candidates[0]
+        top_first, top_knots, top_title, _, _ = sigma_candidates[0]
         extracted["knots"] = top_knots
         extracted["steps"] = len(top_knots.split(",")) - 1
         if top_title and top_title != "ManualSigmas":
@@ -262,7 +361,7 @@ def _parse_comfy_workflow_json(raw_json: str, models_dir: str = "", gpu_cc: int 
             "key": "手动 Sigmas (--knots)",
             "value": f"{extracted['steps']} 步渐进曲线 ({top_knots[:42]}{'...' if len(top_knots) > 42 else ''})",
         })
-        for fval, _, tname in sigma_candidates[1:]:
+        for fval, _, tname, _, _ in sigma_candidates[1:]:
             ignored_notes.append(f"已忽略二采/重绘曲线「{tname}」(起始 σ={fval:g}，Tela 单次直出无需二采)")
 
     # 2. BlockSparseAttention -> Spark params
@@ -286,18 +385,17 @@ def _parse_comfy_workflow_json(raw_json: str, models_dir: str = "", gpu_cc: int 
             break
 
     # 3. Sampler & Guider (BasicGuider vs CFGGuider)
+    found_samplers: list[str] = []
     for nid, n in nodes.items():
         ct = n.get("class_type")
         inp = n.get("inputs") or {}
         if ct == "KSamplerSelect":
             raw_samp = str(inp.get("sampler_name") or "").lower()
             if raw_samp in VALID_SAMPLERS:
-                extracted["sampler"] = raw_samp
-                highlights.append({"key": "采样器", "value": raw_samp})
+                found_samplers.append(raw_samp)
             elif raw_samp:
-                extracted["sampler"] = "euler"
+                found_samplers.append("euler")
                 mapped_notes.append(f"采样器 `{raw_samp}` 已自动映射为 Tela 原生 `euler`（配合同款 Sigmas 曲线还原节奏）")
-                highlights.append({"key": "采样器 (已映射)", "value": f"{raw_samp} -> euler"})
         elif ct == "BasicGuider":
             extracted["cfg"] = 1.0
             highlights.append({"key": "CFG 引导", "value": "1.0 (无负面引导，单次前向)"})
@@ -313,6 +411,13 @@ def _parse_comfy_workflow_json(raw_json: str, models_dir: str = "", gpu_cc: int 
                 # so carry it over as "<video>/<audio=3>".
                 extracted["shift"] = f"{float(sval):g}/3"
                 highlights.append({"key": "Shift 偏移", "value": extracted["shift"]})
+    if found_samplers:
+        extracted["sampler"] = found_samplers[0]
+        if extracted.get("dual_pass_enabled") and len(found_samplers) >= 2:
+            extracted["dual_pass_sampler"] = found_samplers[1]
+            highlights.append({"key": "采样器 (双采)", "value": f"{found_samplers[0]} → {found_samplers[1]}"})
+        else:
+            highlights.append({"key": "采样器", "value": found_samplers[0]})
 
     # 4. UNETLoader & Multi-LoRA & CLIPLoader & Upscaler hints
     found_loras: list[tuple[str, str | None, float]] = []
@@ -350,6 +455,34 @@ def _parse_comfy_workflow_json(raw_json: str, models_dir: str = "", gpu_cc: int 
                 highlights.append({"key": "加速 LoRA", "value": f"{lname} ({lstr_val})"})
             elif lname and lstr_val <= 0.0:
                 ignored_notes.append(f"已忽略强度为 0 的旁路 LoRA `{lname}`")
+        elif ct == "MiniMaxH3LoRACompatibilityLoaderT8Advanced":
+            t8_pairs: list[tuple[str, float]] = []
+            # Support both API dict inputs (`lora_name_1`/`strength_model_1` etc.) and UI widgets_values
+            for idx_k in range(1, 12):
+                ln = str(inp.get(f"lora_name_{idx_k}") or inp.get(f"lora_{idx_k}") or "").strip()
+                st_raw = inp.get(f"strength_model_{idx_k}", inp.get(f"strength_{idx_k}", 0.0))
+                if ln and ln.lower() not in ("none", "off"):
+                    try:
+                        t8_pairs.append((ln, float(st_raw)))
+                    except (TypeError, ValueError):
+                        pass
+            if not t8_pairs and isinstance(inp.get("_t8_widgets"), list):
+                wv = inp["_t8_widgets"]
+                for j in range(len(wv) - 1):
+                    cand = wv[j]
+                    nxt = wv[j + 1]
+                    if isinstance(cand, str) and cand.lower().endswith(".safetensors") and isinstance(nxt, (int, float)):
+                        t8_pairs.append((cand, float(nxt)))
+            for raw_l, st_f in t8_pairs:
+                raw_l = raw_l.replace("\\", "/").strip()
+                lname = Path(raw_l).name
+                lstr_val = round(float(st_f), 2)
+                if lname and lstr_val > 0.0:
+                    matched_l = installed_loras.get(raw_l.lower()) or installed_loras.get(lname.lower())
+                    found_loras.append((lname, matched_l, lstr_val))
+                    if lname not in referenced_models:
+                        referenced_models.append(lname)
+                    highlights.append({"key": "加速 LoRA", "value": f"{lname} ({lstr_val})"})
         elif ct == "CLIPLoader":
             raw_c = str(inp.get("clip_name") or "").replace("\\", "/").strip()
             cname = Path(raw_c).name
@@ -631,10 +764,24 @@ def _is_within(child: Path, parent: Path) -> bool:
         return False
 
 
+_REF_MOD_SUFFIX_RE = re.compile(r":(?:prompt|match|max|\d+(?:\.\d+)?mp|w[\d,-]+)$", re.I)
+
+
+def _strip_ref_modifiers(raw_path: str) -> str:
+    """Strips trailing Tela reference modifiers (:prompt, :match, :max, :<N>mp, :w<...>) from a path."""
+    rem = str(raw_path or "").strip()
+    while rem:
+        m = _REF_MOD_SUFFIX_RE.search(rem)
+        if not m or m.start() == 0:
+            break
+        rem = rem[:m.start()].strip()
+    return rem
+
+
 def _ensure_upload_path(raw_path: str) -> Path:
     """Allows uploaded media as well as outputs/images|videos|swaps|upscales for seamless cross-panel handoff."""
     out_dir = Path(app_attr("OUTPUT_DIR", OUTPUT_DIR))
-    p = Path(raw_path.strip()).resolve()
+    p = Path(_strip_ref_modifiers(raw_path)).resolve()
     allowed_roots = [
         (out_dir / "uploads").resolve(),
         (out_dir / "images").resolve(),
@@ -658,7 +805,9 @@ def _image_to_data_uri(img_path: Path, max_side: int = 1024) -> str:
     ext = img_path.suffix.lower()
     need_resize = bool(ffmpeg) and (img_path.stat().st_size > 900_000 or ext not in (".jpg", ".jpeg", ".png", ".webp"))
     if need_resize:
-        tmp_jpg = out_dir / "cache" / f"_vlm_{os_mod.getpid()}_{int(time.time() * 1000)}.jpg"
+        cache_dir = out_dir / "cache"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        tmp_jpg = cache_dir / f"_vlm_{os_mod.getpid()}_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}.jpg"
         try:
             proc = sub_mod.run(
                 [
@@ -938,6 +1087,20 @@ def _compose_six_section(
         if d:
             desc_by_pic[idx] = d if d.endswith(".") else f"{d}."
     has_aux_roles = extra_ref_roles is not None and pic_count > 1
+    aux_pics = [p for p in range(2, pic_count + 1) if p not in bg_pic_set] if has_aux_roles else []
+    extra_desc_by_pic: dict[int, str] = {}
+    for item in (an.get("extra_refs") or []):
+        if not isinstance(item, dict):
+            continue
+        try:
+            idx = int(item.get("pic"))
+        except Exception:
+            continue
+        if idx < 2 or idx > pic_count or idx in bg_pic_set:
+            continue
+        d = _scrub_performer(str(item.get("desc") or "").strip())
+        if d:
+            extra_desc_by_pic[idx] = d if d.endswith(".") else f"{d}."
     n_cast = 1 if has_aux_roles else max([pic_count] + list(desc_by_pic.keys()))
     subs = [f"<Subject {i}>" for i in range(1, n_cast + 1)]
 
@@ -978,7 +1141,7 @@ def _compose_six_section(
                 )
             else:
                 role_txt = describe_extra_ref_role(roles_list[idx] if idx < len(roles_list) else "")
-                extra_desc = desc_by_pic.get(pic_idx)
+                extra_desc = extra_desc_by_pic.get(pic_idx) or desc_by_pic.get(pic_idx)
                 out.append(
                     f"<Picture {pic_idx}> provides {role_txt}."
                     + (f" {extra_desc}" if extra_desc else "")
@@ -993,6 +1156,11 @@ def _compose_six_section(
 
     bg_replace_clauses = " ".join(f"Replace the background in <Video 1> with <Picture {k}>." for k in bg_pics)
     bg_setting_summary = f" The target setting, lighting and atmosphere come from {scene_bg}." if (bg_pics and scene_bg) else ""
+    aux_summary = (
+        f" Incorporate {', '.join(f'<Picture {k}>' for k in aux_pics)} according to their assigned reference roles."
+        if aux_pics
+        else ""
+    )
     out += [
         "",
         "summary:",
@@ -1000,7 +1168,7 @@ def _compose_six_section(
         f"The target video is an edited version of <Video 1>. Replace the source performer(s) with {', '.join(subs)} "
         f"from frame 1 through the final frame; "
         + (f"{bg_replace_clauses}{bg_setting_summary} " if bg_pics else "")
-        + f"the {env_phrase} follow <Video 1>.",
+        + f"the {env_phrase} follow <Video 1>.{aux_summary}",
         "",
         "retention_analysis:",
     ]
@@ -1012,6 +1180,15 @@ def _compose_six_section(
         out.append(
             f"<Picture {k}> (environment, architecture, lighting and color palette): fully_preserved - the set, architecture, props, lighting and palette match <Picture {k}>."
         )
+    if has_aux_roles:
+        roles_list = list(extra_ref_roles or [])
+        for k in aux_pics:
+            role_txt = describe_extra_ref_role(roles_list[k - 2] if (k - 2) < len(roles_list) else "")
+            extra_desc = extra_desc_by_pic.get(k) or desc_by_pic.get(k)
+            out.append(
+                f"<Picture {k}> ({role_txt}): reference_preserved - "
+                + (extra_desc if extra_desc else f"match the {role_txt} shown in <Picture {k}>.")
+            )
     out.append(
         f"<Video 1> ({env_phrase}): {'fully_preserved' if (keep_bg and not bg_pics) else 'weak_reference'} - layout, timing and motion trajectory follow <Video 1>."
     )
@@ -1033,9 +1210,18 @@ def _compose_six_section(
             else ("the setting matches <Video 1>" if keep_bg else "the motion staging follows <Video 1>")
         )
     scene_note_clean = " ".join((swap_scene_note or "").split()).strip()
+    aux_detail_parts = []
+    for k in aux_pics:
+        d_txt = (extra_desc_by_pic.get(k) or desc_by_pic.get(k) or "").rstrip(".")
+        aux_detail_parts.append(f"<Picture {k}> ({d_txt})" if d_txt else f"<Picture {k}>")
+    aux_detail_clause = (
+        f" Supporting details follow {', '.join(aux_detail_parts)}."
+        if aux_detail_parts
+        else ""
+    )
     out.append(
         f"The target video features {style}. {', '.join(subs)} appear from the opening frame onwards, "
-        f"consistent in wide shots and close-ups alike; {stage_txt}."
+        f"consistent in wide shots and close-ups alike; {stage_txt}.{aux_detail_clause}"
     )
     shots = [s for s in (an.get("shots") or []) if isinstance(s, dict)][:4]
     if not shots:
@@ -1149,9 +1335,11 @@ def _execute_h3_skill_chat(
         {"role": "user", "content": user_content},
     ]
     invoke_fn = app_attr("_invoke_llm_chat", _invoke_llm_chat)
+    last_used_model = model_name
 
     def _call(messages: list[dict[str, Any]]) -> str:
-        text, _ = invoke_fn(
+        nonlocal last_used_model
+        text, used_m = invoke_fn(
             cfg,
             messages=messages,
             model_name=model_name,
@@ -1161,6 +1349,8 @@ def _execute_h3_skill_chat(
             use_vision_error=use_vision_error,
             timeout_detail=f"AI 写词超时（{timeout}秒），请重试。",
         )
+        if used_m:
+            last_used_model = used_m
         return text
 
     raw_out = _call(base_messages)
@@ -1201,6 +1391,24 @@ def _execute_h3_skill_chat(
     cleaned = _clean_model_output(raw_out)
     if not cleaned:
         raise HTTPException(status_code=502, detail="模型返回了空内容，请重试。")
+    if detect_cli_meta_error(cleaned):
+        snippet = re.sub(r"\s+", " ", cleaned)[:140]
+        raise HTTPException(
+            status_code=502,
+            detail=f"AI 未按 H3 提示词格式返回（已保留原提示词，未覆盖）：{snippet}",
+        )
+    if not validation["ok"]:
+        low_cleaned = cleaned.lower()
+        has_any_section = any(
+            f"{sec.lower()}:" in low_cleaned for sec in route.expected_sections
+        )
+        if not has_any_section:
+            snippet = re.sub(r"\s+", " ", cleaned)[:140]
+            raise HTTPException(
+                status_code=502,
+                detail=f"AI 未按 H3 提示词格式返回（已保留原提示词，未覆盖）：{snippet}",
+            )
+    validation["used_model"] = last_used_model
     return cleaned, validation
 
 
@@ -1264,14 +1472,24 @@ def _build_h3_image_system_prompt(
             + (f" Preserve any explicitly cited references ({pics_str}) cleanly." if cnt > 0 and pics_str else "")
         )
     elif sub == "inpaint":
-        ref_clause = f" Reference {pics_str} only for newly synthesized details inside the masked area." if cnt > 0 and pics_str else ""
+        if cnt >= 2 and pics_str:
+            ref_clause = f" Inspect and reference ALL {cnt} attached images ({pics_str}) for newly synthesized details inside the masked area."
+        elif cnt > 0 and pics_str:
+            ref_clause = f" Reference {pics_str} only for newly synthesized details inside the masked area."
+        else:
+            ref_clause = ""
         parts.append(
             "Submode — Still-image masked inpainting: describe the target completed appearance inside the masked area "
             "so it blends seamlessly with surrounding perspective, lighting, color grading, and grain." + ref_clause
         )
     elif cnt > 0:
+        multi_clause = (
+            f" You MUST inspect and faithfully incorporate ALL {cnt} attached references ({pics_str}) without ignoring <Picture 2> through <Picture {cnt}>."
+            if cnt >= 2
+            else ""
+        )
         parts.append(
-            f"Submode — Reference-guided still generation: attached references are {pics_str}. "
+            f"Submode — Reference-guided still generation: attached references are {pics_str}.{multi_clause} "
             "Cite these exact <Picture N> tags accurately and avoid inventing unattached <Picture M> tags; "
             "if a reference is a multi-view turnaround sheet, specify rendering only one unified character."
         )
@@ -1378,6 +1596,7 @@ def run_swap_watch_prompt(req: SwapWatchReq) -> dict[str, Any]:
         else ""
     )
 
+    aux_pics = [i for i in range(2, pic_count + 1) if i not in bg_pic_set]
     style_mode = (req.prompt_style or "h3_6section").strip().lower()
     if style_mode == "h3_6section":
         scene_bg_schema = (
@@ -1385,14 +1604,24 @@ def run_swap_watch_prompt(req: SwapWatchReq) -> dict[str, Any]:
             if bg_pics
             else ""
         )
+        extra_refs_schema = (
+            f'- "extra_refs": [{{"pic": 2, "desc": "15-30 word English description of visible details in each auxiliary non-background image ({", ".join(str(p) for p in aux_pics)})"}}]\n'
+            if aux_pics
+            else ""
+        )
+        inspect_all_line = (
+            f"CRITICAL: Inspect ALL auxiliary images (<Picture 2> through <Picture {pic_count}>) and describe character appearance ONLY from <Picture 1> (never invent extra characters from background or auxiliary references), and NEVER describe the original source performer's appearance or clothing inside scene/shots.\n"
+            if pic_count > 1
+            else "CRITICAL: Describe character appearance ONLY from <Picture 1>, and NEVER describe the original source performer's appearance or clothing inside scene/shots.\n"
+        )
         sys_prompt = (
             "You analyze character-swap assets for MiniMax-H3 Ref2VA and return STRICT JSON only (no markdown fences).\n"
             f"Images supplied: <Picture 1..{pic_count}> = replacement character & auxiliary reference assets; last image = <Video 1> sampled frame grid.\n"
             + (f"{extra_role_hint.strip()}\n" if extra_role_hint else "")
             + (f"{bg_anti_subj2.strip()}\n" if bg_anti_subj2 else "")
             + (f"{scene_hint.strip()}\n" if scene_hint else "")
-            + "CRITICAL: Describe character appearance ONLY from <Picture 1> (never invent extra characters from background references), and NEVER describe the original source performer's appearance or clothing inside scene/shots.\n"
-            "Use positive wording only (avoid 'never/not/no/without').\n"
+            + inspect_all_line
+            + "Use positive wording only (avoid 'never/not/no/without').\n"
             'Return JSON with keys:\n'
             '- "char_type": "realistic" | "cartoon_3d" | "anime"\n'
             '- "is_turnaround": boolean (true only if <Picture 1> is a multi-view turnaround sheet)\n'
@@ -1400,6 +1629,7 @@ def run_swap_watch_prompt(req: SwapWatchReq) -> dict[str, Any]:
             '- "style": concise visual look phrase (e.g. "live-action photorealistic footage")\n'
             '- "scene": setting and lighting description of <Video 1>\n'
             + scene_bg_schema
+            + extra_refs_schema
             + '- "cast": [{"pic": 1, "desc": "25-40 word English description of visible face, hair, outfit and accessories in <Picture 1>"}] (ONLY pic=1; ZERO <Subject 2>)\n'
             '- "shots": [{"framing": "...", "camera": "...", "action": "motion and timing in <Video 1> without naming original performer traits", "sound": "..."}]\n'
             '- "soundscape": concise ambient sound description\n'
@@ -1408,11 +1638,14 @@ def run_swap_watch_prompt(req: SwapWatchReq) -> dict[str, Any]:
     else:
         if bg_pics:
             multi_rule = (
-                f"You have <Picture 1..{pic_count}>.{extra_role_hint}{bg_anti_subj2} "
+                f"You have <Picture 1..{pic_count}>. Inspect ALL images (<Picture 1> through <Picture {pic_count}>).{extra_role_hint}{bg_anti_subj2} "
                 "Explicitly instruct replacing the background of <Video 1> with the background reference image while using ZERO <Subject 2> tags."
             )
         elif pic_count > 1:
-            multi_rule = f"You have <Picture 1..{pic_count}>.{extra_role_hint}"
+            multi_rule = (
+                f"You have <Picture 1..{pic_count}>. Inspect ALL images (<Picture 1> through <Picture {pic_count}>) "
+                f"and incorporate every auxiliary reference accurately.{extra_role_hint}"
+            )
         else:
             multi_rule = "CRITICAL: Only ONE reference image <Picture 1> exists; describe only <Subject 1> / <Picture 1> and use ZERO <Picture 2> tags."
         sys_prompt = (
@@ -1685,8 +1918,14 @@ def run_ai_write_prompt(req: AiWritePromptReq) -> dict[str, Any]:
 
     ensure_fn = app_attr("_ensure_upload_path", _ensure_upload_path)
     img_uri_fn = app_attr("_image_to_data_uri", _image_to_data_uri)
-    image_uris = [img_uri_fn(ensure_fn(p)) for p in req.images[:9] if p.strip()]
-    if not image_uris:
+    image_uris = [img_uri_fn(ensure_fn(p)) for p in req.images[:9] if str(p or "").strip()]
+    raw_canvas = str(getattr(req, "canvas_image", "") or "").strip()
+    canvas_uri = img_uri_fn(ensure_fn(raw_canvas)) if (req.mode == "image" and req.image_submode == "inpaint" and raw_canvas) else ""
+    raw_first = str(getattr(req, "first_frame_image", "") or "").strip()
+    raw_last = str(getattr(req, "last_frame_image", "") or "").strip()
+    first_anchor_uri = img_uri_fn(ensure_fn(raw_first)) if (req.mode == "video_multiref" and raw_first) else ""
+    last_anchor_uri = img_uri_fn(ensure_fn(raw_last)) if (req.mode == "video_multiref" and raw_last) else ""
+    if not image_uris and not canvas_uri and not first_anchor_uri and not last_anchor_uri:
         raise HTTPException(status_code=400, detail="没有参考图时请先写几句草稿，再点「AI 扩写」。")
 
     pics = ", ".join(f"<Picture {i}>" for i in range(1, len(image_uris) + 1))
@@ -1706,10 +1945,32 @@ def run_ai_write_prompt(req: AiWritePromptReq) -> dict[str, Any]:
         else ""
     )
 
-    content: list[dict[str, Any]] = [{"type": "text", "text": (f"Notes: {notes}" if notes else "No notes.") + " Write the prompt."}]
+    lead_parts: list[str] = []
+    if len(image_uris) >= 2:
+        lead_parts.append(f"Total attached <Picture> reference images: {len(image_uris)} ({pics}). Inspect ALL {len(image_uris)} images before writing.")
+    if canvas_uri:
+        lead_parts.append("A base image (--canvas) to edit inside the masked region is attached first (it is NOT a <Picture N> reference).")
+    if first_anchor_uri or last_anchor_uri:
+        anchor_bits = []
+        if first_anchor_uri:
+            anchor_bits.append("starting keyframe anchor (--first-frame)")
+        if last_anchor_uri:
+            anchor_bits.append("ending keyframe anchor (--last-frame)")
+        lead_parts.append(f"Additional video anchors attached after <Picture> refs: {', '.join(anchor_bits)}.")
+    lead_parts.append((f"Notes: {notes}" if notes else "No notes.") + " Write the prompt.")
+    content: list[dict[str, Any]] = [{"type": "text", "text": " ".join(lead_parts)}]
+    if canvas_uri:
+        content.append({"type": "text", "text": "Base image to edit (--canvas, NOT a <Picture N> ref):"})
+        content.append({"type": "image_url", "image_url": {"url": canvas_uri}})
     for i, uri in enumerate(image_uris, 1):
         content.append({"type": "text", "text": f"<Picture {i}>:"})
         content.append({"type": "image_url", "image_url": {"url": uri}})
+    if first_anchor_uri:
+        content.append({"type": "text", "text": "Optional starting keyframe anchor (--first-frame, NOT a <Picture N> ref):"})
+        content.append({"type": "image_url", "image_url": {"url": first_anchor_uri}})
+    if last_anchor_uri:
+        content.append({"type": "text", "text": "Optional ending keyframe anchor (--last-frame, NOT a <Picture N> ref):"})
+        content.append({"type": "image_url", "image_url": {"url": last_anchor_uri}})
 
     route = app_attr("resolve_h3_skill_route", resolve_h3_skill_route)(
         mode=req.mode,
@@ -1720,15 +1981,29 @@ def run_ai_write_prompt(req: AiWritePromptReq) -> dict[str, Any]:
         rules = app_attr("_build_h3_video_prompt_rules", _build_h3_video_prompt_rules)(
             sec_val, req_beats, is_multiref=route.is_multiref
         )
+        anchor_note = ""
+        if first_anchor_uri and last_anchor_uri:
+            anchor_note = " Align opening framing with the attached --first-frame anchor and ending framing with the attached --last-frame anchor."
+        elif first_anchor_uri:
+            anchor_note = " Align opening framing with the attached --first-frame anchor."
+        elif last_anchor_uri:
+            anchor_note = " Align ending framing with the attached --last-frame anchor."
         if route.h3_input_mode == "Ref2VA":
-            task_instruction = (
-                f"Generate a complete MiniMax-H3 Ref2VA prompt from attached reference images ({pics}). "
-                f"Keep all <Picture N>, <Subject N>, <Video N>, and <Audio N> tags consistent.{unseen_line}{notes_line}"
-            )
+            if len(image_uris) >= 2:
+                task_instruction = (
+                    f"Generate a complete MiniMax-H3 Ref2VA prompt from ALL {len(image_uris)} attached reference images ({pics}). "
+                    f"Inspect and define every single attached image (<Picture 1> through <Picture {len(image_uris)}>) without dropping later references. "
+                    f"Keep all <Picture N>, <Subject N>, <Video N>, and <Audio N> tags consistent.{anchor_note}{unseen_line}{notes_line}"
+                )
+            else:
+                task_instruction = (
+                    f"Generate a complete MiniMax-H3 Ref2VA prompt from attached reference images ({pics or 'attached anchors'}). "
+                    f"Keep all <Picture N>, <Subject N>, <Video N>, and <Audio N> tags consistent.{anchor_note}{unseen_line}{notes_line}"
+                )
         elif route.h3_input_mode == "FL2VA":
             task_instruction = (
-                f"Generate a complete MiniMax-H3 FL2VA prompt connecting first frame <Picture 1> to last frame <Picture 2> "
-                f"with a smooth, continuous physical path.{notes_line}"
+                "Generate a complete MiniMax-H3 FL2VA prompt by inspecting BOTH first frame <Picture 1> and last frame <Picture 2>, "
+                f"connecting them with a smooth, continuous physical path.{notes_line}"
             )
         elif route.h3_input_mode == "L2VA":
             task_instruction = (
@@ -1756,7 +2031,7 @@ def run_ai_write_prompt(req: AiWritePromptReq) -> dict[str, Any]:
         return {
             "ok": True,
             "prompt": out,
-            "model": model_name,
+            "model": validation.get("used_model") or model_name,
             "window_beats": req_beats,
             "skill_id": route.skill_id,
             "h3_input_mode": route.h3_input_mode,
@@ -1765,13 +2040,18 @@ def run_ai_write_prompt(req: AiWritePromptReq) -> dict[str, Any]:
         }
 
     # Non-H3-video mode: H3-Image still-image prompt (does NOT load H3 video skill)
+    canvas_note = (
+        " A base image (--canvas) to edit inside the masked region is attached; preserve areas outside the mask seamlessly."
+        if canvas_uri
+        else ""
+    )
     sys_prompt = app_attr("_build_h3_image_system_prompt", _build_h3_image_system_prompt)(
         image_count=len(image_uris),
         pics=pics,
         image_submode=req.image_submode,
         facefix=req.facefix,
         aspect=req.aspect,
-        notes_line=notes_line,
+        notes_line=notes_line + canvas_note,
         is_vision=True,
     )
     sys_prompt = sys_prompt + " " + app_attr("_image_caption_language_rule", _image_caption_language_rule)(
@@ -1791,6 +2071,12 @@ def run_ai_write_prompt(req: AiWritePromptReq) -> dict[str, Any]:
     out = _clean_model_output(raw_out)
     if not out:
         raise HTTPException(status_code=502, detail="模型返回了空内容，请重试。")
+    if detect_cli_meta_error(out):
+        snippet = re.sub(r"\s+", " ", out)[:140]
+        raise HTTPException(
+            status_code=502,
+            detail=f"AI 未按 H3 提示词格式返回（已保留原提示词，未覆盖）：{snippet}",
+        )
     return {"ok": True, "prompt": out, "model": used_model, "window_beats": req_beats}
 
 
@@ -1883,10 +2169,19 @@ def run_polish_prompt(req: PolishPromptReq) -> dict[str, Any]:
                 f"Replace {target_subject} in <Video 1> with <Subject 1> from <Picture 1>. {bg_clause}{swap_scene_hint}"
             )
         elif route.h3_input_mode == "Ref2VA":
-            task_instruction = (
-                "Rewrite the user's multi-reference video draft into a complete MiniMax-H3 Ref2VA 6-section prompt. "
-                "Keep all <Picture N>, <Video N>, <Audio N>, and <Subject N> tags consistent."
-            )
+            img_n = max(0, int(req.image_count or 0))
+            if img_n >= 2:
+                pol_pics = ", ".join(f"<Picture {i}>" for i in range(1, img_n + 1))
+                task_instruction = (
+                    "Rewrite the user's multi-reference video draft into a complete MiniMax-H3 Ref2VA 6-section prompt. "
+                    f"Explicitly account for ALL {img_n} attached images ({pol_pics}) without omitting <Picture 2> through <Picture {img_n}>. "
+                    "Keep all <Picture N>, <Video N>, <Audio N>, and <Subject N> tags consistent."
+                )
+            else:
+                task_instruction = (
+                    "Rewrite the user's multi-reference video draft into a complete MiniMax-H3 Ref2VA 6-section prompt. "
+                    "Keep all <Picture N>, <Video N>, <Audio N>, and <Subject N> tags consistent."
+                )
         elif route.h3_input_mode == "FL2VA":
             task_instruction = (
                 "Rewrite the user's draft into a complete MiniMax-H3 FL2VA prompt connecting first frame <Picture 1> "
@@ -1990,8 +2285,17 @@ def run_polish_prompt(req: PolishPromptReq) -> dict[str, Any]:
         timeout_detail="AI 扩写超时（60秒），请重试。",
         conn_error_prefix="调用大模型 API 失败: ",
     )
+    out = _clean_model_output(raw_out)
+    if not out:
+        raise HTTPException(status_code=502, detail="模型返回了空内容，请重试。")
+    if detect_cli_meta_error(out):
+        snippet = re.sub(r"\s+", " ", out)[:140]
+        raise HTTPException(
+            status_code=502,
+            detail=f"AI 未按 H3 提示词格式返回（已保留原提示词，未覆盖）：{snippet}",
+        )
     return {
-        "prompt": _clean_model_output(raw_out),
+        "prompt": out,
         "engine": "local_agent" if is_local_agent else "llm",
         "model": used_model,
         "window_beats": req_beats,
@@ -2033,6 +2337,7 @@ __all__ = [
     "_snap_aspect",
     "_snap_mp",
     "_split_watch_meta",
+    "_strip_ref_modifiers",
     "_video_frames_to_data_uri",
     "_vision_error",
     "describe_extra_ref_role",

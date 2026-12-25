@@ -4,7 +4,18 @@
 
   const LS_KEY = 'tela_libtv_canvas_v1';
   const PRESET_KEY = 'tela_libtv_prompt_presets_v1';
-  const PATCH_CURRENT_VERSION = '1.0.11';
+  const CONFIG_CENTER_KEY = 'tela_libtv_config_center_v1';
+  const PATCH_CURRENT_VERSION = '1.0.12';
+  const CONFIG_ALLOWED_FIELDS = new Set([
+    'prompt', 'title', 'audioMode', 'keepRaw',
+    'aspect', 'mp', 'seconds', 'batch', 'seed', 'seedMode'
+  ]);
+  const CONFIG_MEDIA_ACTIONS = new Set([
+    'pick-ref', 'pick-first', 'pick-last', 'pick-audio', 'pick-canvas', 'pick-mask',
+    'remove-ref', 'remove-first', 'remove-last', 'remove-audio', 'remove-canvas', 'remove-mask',
+    'edit-mask', 'mask-clear', 'mask-save', 'pick-frame', 'use-frame', 'cancel-pick-frame',
+    'open-stage', 'generate', 'create-continuation'
+  ]);
   const PATCH_REPO_OWNER = 'Alice414';
   const PATCH_REPO_NAME = 'tela-infinite-canvas';
   const PATCH_REPO_BRANCH = 'main';
@@ -52,7 +63,16 @@
   let marqueeEl = null;
   let menu = null;
   let toastWrap = null;
-  let state = { project: '未命名画布', nodes: [], edges: [], groups: [], view: { x: 80, y: 70, z: 1 }, selectedId: null, selectedIds: [], selectedEdgeId: null };
+  let state = { project: '未命名画布', canvasMode: 'free', foolproof: true, nodes: [], edges: [], groups: [], view: { x: 80, y: 70, z: 1 }, selectedId: null, selectedIds: [], selectedEdgeId: null };
+  let configPresetCache = [];
+  let configTaskFilter = 'all';
+  let configModelStatus = null;
+  let configOpenPreviousMode = 'free';
+  let configSelectionCommitted = false;
+  let undoStack = [];
+  let undoGuard = false;
+  let historyEnabled = false;
+  let editHistoryPushed = new Set();
   let assetAllItems = [];
   let assetItems = [];
   let assetPage = 1;
@@ -443,17 +463,19 @@
     if (type === 'image') return {
       ...base, prompt: '', aspect: '16:9', mp: '4mp', lora: 'none', loraStr: 0.8,
       batch: 1, seed: -1, seedMode: 'random', cfg: 1, steps: 0, directRefs: [], extraLoras: [],
-      imgSubmode: 'standard', canvas: null, mask: null,
+      imgSubmode: 'standard', canvas: null, mask: null, editImages: [], activeEditImageId: '',
       denoise: 0.75, maskGrow: 0, maskFeather: 12, diffDiffusion: 'auto',
       maskInvert: false, facefix: false,
       checkpoint: 'auto', imgVae: 'auto', textEnc: '', keepRaw: false,
       customW: '', customH: '',
       upscaler: 'off', upScale: 2, upQuant: 'int8', upDetail: 1, upColorFix: 'lab', upTile: 0,
-      colorMatch: 'off', extraArgs: ''
+      colorMatch: 'off', extraArgs: '',
+      presetId: '', presetValue: '', presetName: '', presetTask: 'image', presetApply: '', presetLocked: false
     };
     if (type === 'video') return {
       ...base, prompt: '', negativePrompt: '', submode: 'standard', aspect: '16:9', mp: '4', seconds: 5,
       lora: 'none', loraStr: 1, extraLoras: [], steps: 0, cfg: 1, shift: '', sampler: 'auto', knots: '',
+      presetId: '', presetValue: '', presetName: '', presetTask: 'video', presetApply: '', presetLocked: false,
       batch: 1, seed: -1, seedMode: 'random', audioMode: 'generate',
       checkpoint: 'auto', ditQuant: 'auto', attnQuant: 'auto', textEnc: '',
       lora2: '', lora2Str: 0.8, loraMode: 'auto', dwd: '',
@@ -463,6 +485,8 @@
       sparkMode: 'auto', sparkTau: '', sparkWarm: '', sparkMinRows: '', sparkReblock: 'on',
       stepCache: 'off', scheduler: '', windowBlend: 'auto', windowRope: 'local',
       windowMode: 'auto', windowFrames: 141, windowOverlap: 39, extraArgs: '',
+      dualPassEnabled: false, dualPassSplitStep: 0, dualPassSampler: '', dualPassSparkMode: '',
+      dualPassLora: '', dualPassLoraStrength: 0.8, dualPassExtraLoras: [],
       latentUpscaler: 'off', latentMode: 'split', latentS1: '', latentS2: '', latentSigma: '',
       latentDenoise: 0.45, latentScale: 2, latentSize: '',
       upscaler: 'off', upScale: 2, upQuant: 'int8', upDetail: 1, upInterval: 15,
@@ -483,6 +507,8 @@
         const parsed = JSON.parse(raw);
         state = {
           project: parsed.project || '未命名画布',
+          canvasMode: parsed.canvasMode === 'config' ? 'config' : 'free',
+          foolproof: parsed.foolproof !== false,
           nodes: Array.isArray(parsed.nodes) ? parsed.nodes : [],
           edges: Array.isArray(parsed.edges) ? parsed.edges : [],
           groups: Array.isArray(parsed.groups) ? parsed.groups : [],
@@ -507,6 +533,27 @@
             n.data.mp = `${n.data.mp}mp`;
           }
           if (n.data.groupId && !state.groups.some(g => g.id === n.data.groupId)) n.data.groupId = '';
+          if (n.type === 'image') {
+            if (!Array.isArray(n.data.editImages)) n.data.editImages = [];
+            if (!n.data.editImages.length && n.data.canvas) {
+              n.data.editImages = [{
+                id: `edit_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                image: n.data.canvas,
+                mask: n.data.mask || null
+              }];
+            }
+            if (!n.data.activeEditImageId && n.data.editImages[0]) n.data.activeEditImageId = n.data.editImages[0].id;
+            const activeEdit = n.data.editImages.find(x => x.id === n.data.activeEditImageId) || n.data.editImages[0];
+            if (activeEdit) {
+              n.data.activeEditImageId = activeEdit.id;
+              n.data.canvas = activeEdit.image || n.data.canvas || null;
+              n.data.mask = activeEdit.mask || null;
+            }
+          }
+          if (n.type === 'video') {
+            if (!Array.isArray(n.data.extraLoras)) n.data.extraLoras = [];
+            if (!Array.isArray(n.data.dualPassExtraLoras)) n.data.dualPassExtraLoras = [];
+          }
         });
       }
     } catch (e) { console.warn('canvas load failed', e); }
@@ -517,10 +564,76 @@
     saveTimer = setTimeout(() => {
       try {
         localStorage.setItem(LS_KEY, JSON.stringify({
-          project: state.project, nodes: state.nodes, edges: state.edges, groups: state.groups, view: state.view
+          project: state.project,
+          canvasMode: state.canvasMode || 'free',
+          foolproof: state.foolproof !== false,
+          nodes: state.nodes, edges: state.edges, groups: state.groups, view: state.view
         }));
       } catch (e) { toast('画布自动保存失败：本地存储空间可能不足', 'error'); }
     }, 250);
+  }
+
+  function canvasSnapshot() {
+    return JSON.stringify({ nodes: state.nodes, edges: state.edges, groups: state.groups || [] });
+  }
+
+  let historyBatchDepth = 0;
+  let historyBatchSnapshot = '';
+
+  function pushHistory(snapshot) {
+    if (!historyEnabled || undoGuard) return;
+    const snap = snapshot || canvasSnapshot();
+    if (historyBatchDepth > 0) {
+      if (!historyBatchSnapshot) historyBatchSnapshot = snap;
+      return;
+    }
+    if (undoStack[undoStack.length - 1] === snap) return;
+    undoStack.push(snap);
+    if (undoStack.length > 60) undoStack.shift();
+  }
+
+  function beginHistoryBatch() {
+    if (!historyEnabled || undoGuard) return;
+    if (historyBatchDepth === 0) historyBatchSnapshot = canvasSnapshot();
+    historyBatchDepth++;
+  }
+
+  function endHistoryBatch() {
+    if (historyBatchDepth <= 0) return;
+    historyBatchDepth--;
+    if (historyBatchDepth === 0) {
+      const snap = historyBatchSnapshot;
+      historyBatchSnapshot = '';
+      if (snap && undoStack[undoStack.length - 1] !== snap) {
+        undoStack.push(snap);
+        if (undoStack.length > 60) undoStack.shift();
+      }
+    }
+  }
+
+  function undoCanvas() {
+    if (!historyEnabled || !undoStack.length) {
+      toast('没有可撤销的画布操作', '');
+      return;
+    }
+    const snap = undoStack.pop();
+    try {
+      const parsed = JSON.parse(snap);
+      undoGuard = true;
+      state.nodes = Array.isArray(parsed.nodes) ? parsed.nodes : [];
+      state.edges = Array.isArray(parsed.edges) ? parsed.edges : [];
+      state.groups = Array.isArray(parsed.groups) ? parsed.groups : [];
+      state.selectedIds = [];
+      state.selectedId = null;
+      state.selectedEdgeId = null;
+      renderAll();
+      saveState();
+      toast('已撤销上一步画布操作', 'success');
+    } catch (e) {
+      toast('撤销失败：历史记录已损坏', 'error');
+    } finally {
+      undoGuard = false;
+    }
   }
 
   function getNode(id) { return state.nodes.find(n => n.id === id); }
@@ -551,7 +664,8 @@
     renderEdges();
   }
 
-  function addNode(type, x, y, data = {}) {
+  function addNode(type, x, y, data = {}, options = {}) {
+    pushHistory();
     const meta = TYPE_META[type] || TYPE_META.text;
     const n = {
       id: uid('node'), type, x: Math.round(x), y: Math.round(y), width: meta.width,
@@ -559,9 +673,11 @@
     };
     if (!n.data.title || n.data.title === meta.label) n.data.title = meta.label;
     state.nodes.push(n);
-    state.selectedIds = [n.id];
-    state.selectedId = n.id;
-    renderAll();
+    if (!options.silent) {
+      state.selectedIds = [n.id];
+      state.selectedId = n.id;
+      renderAll();
+    }
     saveState();
     return n;
   }
@@ -569,6 +685,7 @@
   function deleteNodes(ids) {
     const remove = new Set((ids || []).filter(Boolean));
     if (!remove.size) return;
+    pushHistory();
     remove.forEach(id => stopPolling(id));
     state.nodes = state.nodes.filter(x => !remove.has(x.id));
     state.edges = state.edges.filter(e => !remove.has(e.from) && !remove.has(e.to));
@@ -592,6 +709,7 @@
   function duplicateNode(id, opts = {}) {
     const src = getNode(id);
     if (!src) return null;
+    pushHistory();
     const copy = JSON.parse(JSON.stringify(src));
     copy.id = uid('node');
     copy.x += opts.offsetX ?? 36;
@@ -609,20 +727,25 @@
     return copy;
   }
 
-  function addEdge(from, to, toPort = 'refs') {
+  function addEdge(from, to, toPort = 'refs', options = {}) {
     if (from === to) return;
     const port = toPort || 'refs';
+    pushHistory();
     if (port !== 'refs') state.edges = state.edges.filter(e => !(e.to === to && e.toPort === port));
     const exists = state.edges.some(e => e.from === from && e.to === to && e.toPort === port);
     if (exists) return;
     state.edges.push({ id: uid('edge'), from, to, toPort: port });
-    renderEdges();
+    if (!options.silent) {
+      renderEdges();
+      replaceNode(to);
+    }
     saveState();
-    replaceNode(to);
   }
 
   function deleteEdge(id) {
     const removed = state.edges.find(e => e.id === id);
+    if (!removed) return;
+    pushHistory();
     state.edges = state.edges.filter(e => e.id !== id);
     state.selectedEdgeId = null;
     renderEdges();
@@ -736,7 +859,82 @@
     };
   }
 
-  function openMaskEditor(n) {
+  function setActiveEditImage(n, imageId) {
+    const items = Array.isArray(n.data.editImages) ? n.data.editImages : [];
+    const item = items.find(x => x.id === imageId) || items[0];
+    if (!item?.image) return null;
+    n.data.activeEditImageId = item.id;
+    n.data.canvas = item.image;
+    n.data.mask = item.mask || null;
+    return item;
+  }
+
+  function closeImagePicker() {
+    document.querySelectorAll('.tc-image-picker-mask').forEach(el => el.remove());
+  }
+
+  function chooseEditImageThenEdit(n) {
+    const items = Array.isArray(n.data.editImages) ? n.data.editImages.filter(x => x?.image) : [];
+    if (!items.length) {
+      toast('请先上传图片，再打开图片编辑', 'error');
+      return;
+    }
+    closeImagePicker();
+    const overlay = document.createElement('div');
+    overlay.className = 'tc-image-picker-mask';
+    overlay.innerHTML = `
+      <div class="tc-image-picker-dialog" role="dialog" aria-modal="true" aria-label="选择要编辑的图片">
+        <div class="tc-image-picker-head">
+          <b>选择要涂鸦的图片</b>
+          <button type="button" class="tc-mini" data-picker-close>取消</button>
+        </div>
+        <div class="tc-image-picker-grid">
+          ${items.map((item, idx) => `
+            <button type="button" class="tc-image-picker-card" data-picker-id="${esc(item.id)}">
+              ${mediaThumb(item.image)}
+              <span>${esc(item.image.name || `图片 ${idx + 1}`)}</span>
+              ${item.mask ? '<em>已有遮罩</em>' : ''}
+            </button>`).join('')}
+        </div>
+      </div>`;
+    (canvas || document.body).appendChild(overlay);
+    overlay.addEventListener('click', e => {
+      if (e.target === overlay || e.target.closest('[data-picker-close]')) {
+        closeImagePicker();
+        return;
+      }
+      const card = e.target.closest('[data-picker-id]');
+      if (!card) return;
+      const id = card.dataset.pickerId;
+      closeImagePicker();
+      openMaskEditor(n, id);
+    });
+  }
+
+  async function saveMaskBlobLocally(blob, filename) {
+    if (window.showSaveFilePicker) {
+      const handle = await window.showSaveFilePicker({
+        suggestedName: filename,
+        types: [{ description: 'PNG 遮罩', accept: { 'image/png': ['.png'] } }]
+      });
+      const writable = await handle.createWritable();
+      await writable.write(blob);
+      await writable.close();
+      return 'picker';
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return 'download';
+  }
+
+  function openMaskEditor(n, imageId) {
+    if (imageId) setActiveEditImage(n, imageId);
     const base = n.data.canvas;
     if (!base) { toast('请先上传原图，再打开图片编辑', 'error'); return; }
     closeMaskEditor();
@@ -874,12 +1072,27 @@
       octx.drawImage(canvas, 0, 0);
       out.toBlob(async blob => {
         if (!blob) { toast('遮罩导出失败', 'error'); return; }
-        const file = new File([blob], `mask_${Date.now()}.png`, { type: 'image/png' });
+        const filename = `mask_${Date.now()}.png`;
+        let localSaved = false;
+        try {
+          const saveKind = await saveMaskBlobLocally(blob, filename);
+          localSaved = true;
+          toast(saveKind === 'picker' ? '遮罩已写入所选文件，正在回填画布…' : '遮罩已开始下载，正在回填画布…', '');
+        } catch (localErr) {
+          if (localErr?.name === 'AbortError') {
+            const continueUpload = window.confirm('已取消选择本地保存位置。是否仍将遮罩回填到当前画布节点？');
+            if (!continueUpload) return;
+          } else {
+            console.warn('local mask save failed', localErr);
+          }
+        }
+        const file = new File([blob], filename, { type: 'image/png' });
         try {
           await uploadFile(file, n, 'mask');
           closeMaskEditor();
-          toast('遮罩已保存并回填节点', 'success');
-        } catch (err) { toast(err.message || '遮罩保存失败', 'error'); }
+          replaceNode(n.id);
+          toast(localSaved ? '遮罩已保存到所选位置并回填节点' : '遮罩已回填节点', 'success');
+        } catch (err) { toast(err.message || '遮罩回填失败', 'error'); }
       }, 'image/png');
     });
 
@@ -1021,6 +1234,665 @@
     return `<option value="">提示词模板…</option>` + presets.map((p, i) => `<option value="${i}">${esc(p.name)}</option>`).join('');
   }
 
+  function configFoolproofOn() {
+    return state.canvasMode === 'config' && state.foolproof !== false;
+  }
+
+  function isPresetLocked(n) {
+    return !!(n && n.data && n.data.presetLocked && configFoolproofOn());
+  }
+
+  function lockBlocksControl(n, target) {
+    if (!isPresetLocked(n) || !target || !target.closest) return false;
+    if (target.closest('.tc-node-head,.tc-param-actions,.tc-port-stack,.tc-chips')) return false;
+    if (target.closest('input[type="file"],[data-ref-field],[data-upload-role],.tc-ref-list,.tc-ref-group')) return false;
+    const fieldEl = target.closest('[data-field]');
+    if (fieldEl && CONFIG_ALLOWED_FIELDS.has(fieldEl.dataset.field)) return false;
+    const actEl = target.closest('[data-act]');
+    if (actEl) {
+      const act = String(actEl.dataset.act || '');
+      if (CONFIG_MEDIA_ACTIONS.has(act) || act.startsWith('pick-') || act.startsWith('remove-') || act.includes('mask') || act === 'generate' || act === 'open-stage' || act === 'create-continuation') return false;
+      return true;
+    }
+    return !!fieldEl;
+  }
+
+  function applyCanvasModeUi() {
+    if (!canvas) return;
+    canvas.classList.toggle('tc-mode-config', state.canvasMode === 'config');
+    canvas.classList.toggle('tc-mode-free', state.canvasMode !== 'config');
+    $$('[data-canvas-mode]', canvas).forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.canvasMode === state.canvasMode);
+    });
+    const fool = $('#tcFoolproof', canvas);
+    if (fool) fool.checked = state.foolproof !== false;
+    const foolWrap = $('#tcFoolproofWrap', canvas);
+    if (foolWrap) foolWrap.hidden = state.canvasMode !== 'config';
+    const openBtn = $('#tcConfigOpen', canvas);
+    if (openBtn) openBtn.hidden = state.canvasMode !== 'config';
+    $$('.tc-node', canvas).forEach(el => {
+      const n = getNode(el.dataset.nodeId);
+      el.classList.toggle('preset-locked', !!n && isPresetLocked(n));
+    });
+  }
+
+  function setCanvasMode(mode, options = {}) {
+    const previousMode = state.canvasMode;
+    state.canvasMode = mode === 'config' ? 'config' : 'free';
+    saveState();
+    applyCanvasModeUi();
+    renderAll();
+    if (state.canvasMode === 'config') void openConfigCenter(options.previousMode || previousMode);
+    else closeConfigCenter();
+  }
+
+  function setFoolproof(on) {
+    state.foolproof = !!on;
+    saveState();
+    applyCanvasModeUi();
+    renderAll();
+    toast(state.foolproof ? '防呆联动已开启：关键参数跟随工作台预设锁定' : '防呆联动已关闭：可手动修改节点参数', state.foolproof ? 'success' : '');
+  }
+
+  function closeConfigCenter() {
+    const modal = $('#tcConfigModal', canvas);
+    if (modal) modal.hidden = true;
+  }
+
+  function cancelConfigCenter() {
+    const shouldRevert = !configSelectionCommitted && configOpenPreviousMode === 'free';
+    closeConfigCenter();
+    if (shouldRevert && state.canvasMode === 'config') {
+      setCanvasMode('free');
+    }
+  }
+
+  function nativePresetBars() {
+    const out = [];
+    [['video', '视频'], ['image', '超清生图'], ['swap', '视频换人']].forEach(([task, label]) => {
+      const sel = document.querySelector(`#proPresetBar-${task} select`);
+      if (!sel) return;
+      Array.from(sel.options || []).forEach(opt => {
+        const value = String(opt.value || '');
+        if (!value || !value.includes(':')) return;
+        out.push({ task, taskLabel: label, value, name: opt.textContent.trim() });
+      });
+    });
+    return out;
+  }
+
+  async function loadConfigPresets() {
+    if (typeof window.pwSyncProPresetBars === 'function') {
+      try { window.pwSyncProPresetBars(); } catch {}
+    }
+    let recipes = [];
+    try {
+      const data = await apiJson('/api/recipes');
+      recipes = Array.isArray(data.recipes) ? data.recipes : [];
+    } catch { recipes = []; }
+
+    const cards = [];
+    const seen = new Set();
+    const push = card => {
+      const key = `${card.task}|${card.apply}|${card.value}|${card.id}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      cards.push(card);
+    };
+
+    recipes.forEach(r => {
+      const task = r.target_task || 'video';
+      const id = String(r.id || '');
+      if (!id) return;
+      const isBuiltin = !!r.builtin;
+      push({
+        id,
+        task,
+        taskLabel: task === 'image' ? '超清生图' : (task === 'swap' ? '视频换人' : '视频'),
+        name: r.short_name || r.name || id,
+        fullName: r.name || r.short_name || id,
+        desc: r.desc || '',
+        badge: r.badge || (isBuiltin ? '官方' : '我的'),
+        apply: task === 'video' ? 'recipe' : 'pw',
+        value: task === 'video' ? id : `saved:${id}`,
+        recipe: r
+      });
+    });
+
+    nativePresetBars().forEach(o => {
+      const [kind, id] = o.value.split(':');
+      const recipe = recipes.find(r => String(r.id) === String(id)) || null;
+      if (o.task === 'video' && kind === 'saved') return; // 已由 /api/recipes 提供
+      push({
+        id: `${o.task}:${o.value}`,
+        nativeId: id,
+        task: o.task,
+        taskLabel: o.taskLabel,
+        name: recipe?.short_name || o.name.replace(/^.*?[:：]\s*/, ''),
+        fullName: recipe?.name || o.name,
+        desc: recipe?.desc || (kind === 'builtin' ? 'Tela 工作台内置场景预设' : '我保存的工作台配置'),
+        badge: recipe?.badge || (kind === 'builtin' ? '工作台' : '我的'),
+        apply: 'pw',
+        value: o.value,
+        recipe
+      });
+    });
+
+    configPresetCache = cards;
+    return cards;
+  }
+
+  function configCardMatches(card, q) {
+    if (configTaskFilter !== 'all' && card.task !== configTaskFilter) return false;
+    if (!q) return true;
+    const hay = `${card.name} ${card.fullName} ${card.desc} ${card.badge} ${card.taskLabel}`.toLowerCase();
+    return hay.includes(q.toLowerCase());
+  }
+
+  async function loadConfigModelStatus() {
+    try {
+      const status = await apiJson('/api/status');
+      if (status?.models) return status.models;
+    } catch (_) {}
+    return window.appStatus?.models || window.__telaState?.models || null;
+  }
+
+  function modelFileStem(value) {
+    return String(value || '')
+      .split(/[\\/]/).pop()
+      .replace(/\.(safetensors|gguf|ckpt|pt|pth|bin|sft)$/i, '')
+      .toLowerCase()
+      .trim();
+  }
+
+  function modelDisplayName(value) {
+    return String(value || '').split(/[\\/]/).pop().trim();
+  }
+
+  function isModelFileName(value) {
+    return /\.(safetensors|gguf|ckpt|pt|pth|bin|sft)$/i.test(String(value || ''));
+  }
+
+  function collectConfigReferencedModels(card) {
+    const refs = new Set();
+    const root = card?.recipe || {};
+    const wantedKeys = /(lora|checkpoint|ckpt|dit|model|vae|encoder|upscaler|adapter|dwd|refmod|controlnet)/i;
+    const skipKeys = /(strength|mode|scale|denoise|steps|preset|family|role|quant|policy|enabled|version|id)$/i;
+
+    function walk(value, key = '') {
+      if (value == null) return;
+      if (typeof value === 'string') {
+        const v = value.trim();
+        if (!v || ['auto', 'none', 'null', 'undefined'].includes(v.toLowerCase())) return;
+        if (isModelFileName(v)) refs.add(v);
+        else if (key && wantedKeys.test(key) && !skipKeys.test(key) && /\.(safetensors|gguf|ckpt|pt|pth)$/i.test(v)) refs.add(v);
+        return;
+      }
+      if (typeof value === 'number' || typeof value === 'boolean') return;
+      if (Array.isArray(value)) {
+        value.forEach(item => walk(item, key));
+        return;
+      }
+      if (typeof value === 'object') {
+        Object.entries(value).forEach(([k, v]) => walk(v, k));
+      }
+    }
+
+    walk(root.slots || {}, 'slots');
+    walk(root.params || {}, 'params');
+    (Array.isArray(root.required_models) ? root.required_models : []).forEach(m => {
+      if (typeof m === 'string' && m.trim()) refs.add(m.trim());
+    });
+    return [...refs];
+  }
+
+  function detectConfigMissingModels(card, models) {
+    if (!models) return [];
+    const installedGroups = [
+      models.available_loras,
+      models.available_dit,
+      models.available_text_encoders,
+      models.available_image_vaes,
+      models.available_vaes,
+      models.available_dwd_adapters,
+      models.available_controlnets
+    ].filter(Array.isArray);
+    const installedItems = installedGroups.flat();
+    const installedStems = installedItems
+      .map(m => modelFileStem(m?.filename || m?.name || m?.id || ''))
+      .filter(Boolean);
+    const catalog = Array.isArray(models.catalog) ? models.catalog : [];
+    const missing = [];
+    const seen = new Set();
+
+    function add(label) {
+      const text = String(label || '').trim();
+      const key = text.toLowerCase();
+      if (!text || seen.has(key)) return;
+      const tokensOf = value => new Set(String(value).toLowerCase().match(/[a-z0-9]{8,}/g) || []);
+      const tokens = tokensOf(text);
+      for (const existing of missing) {
+        const existingTokens = tokensOf(existing);
+        let duplicateByModelToken = false;
+        tokens.forEach(token => {
+          if (existingTokens.has(token)) duplicateByModelToken = true;
+        });
+        if (duplicateByModelToken) return;
+      }
+      seen.add(key);
+      missing.push(text);
+    }
+
+    collectConfigReferencedModels(card).forEach(ref => {
+      if (isModelFileName(ref)) {
+        const stem = modelFileStem(ref);
+        const hit = installedStems.some(name => name === stem
+          || (stem.length >= 8 && name.includes(stem))
+          || (name.length >= 8 && stem.includes(name)));
+        if (!hit) add(modelDisplayName(ref));
+        return;
+      }
+
+      const catalogItem = catalog.find(c => String(c.id || '').toLowerCase() === ref.toLowerCase()
+        || String(c.name || '').toLowerCase() === ref.toLowerCase());
+      if (catalogItem) {
+        if (catalogItem.installed === false) add(catalogItem.name || catalogItem.id || ref);
+        return;
+      }
+
+      const stem = modelFileStem(ref);
+      if (stem && /(lora|vae|encoder|checkpoint|dit|adapter|upscaler|model)/i.test(ref)) {
+        const hit = installedStems.some(name => name === stem || name.includes(stem) || stem.includes(name));
+        if (!hit && isModelFileName(ref)) add(modelDisplayName(ref));
+      }
+    });
+
+    return missing.slice(0, 8);
+  }
+
+  function openTelaModelManager() {
+    closeConfigCenter();
+    closeCanvas();
+    setTimeout(() => {
+      if (typeof window.openModal === 'function') {
+        window.openModal('modelsModal');
+        return;
+      }
+      const btn = document.querySelector('[onclick*="modelsModal"]');
+      if (btn) btn.click();
+      else toast('请在 Tela 工作台点击“模型管家”', '');
+    }, 120);
+  }
+
+  function renderConfigCenter() {
+    const grid = $('#tcConfigGrid', canvas);
+    const empty = $('#tcConfigEmpty', canvas);
+    if (!grid) return;
+    const q = String($('#tcConfigSearch', canvas)?.value || '').trim();
+    const cards = configPresetCache.filter(c => configCardMatches(c, q));
+    if (empty) empty.hidden = cards.length > 0;
+    grid.innerHTML = cards.map(c => {
+      const missing = detectConfigMissingModels(c, configModelStatus);
+      const missingHtml = missing.length ? `
+        <div class="tc-config-missing">
+          <div class="tc-config-missing-title">⚠ 检测到 ${missing.length} 个缺失模型 / LoRA</div>
+          <div class="tc-config-missing-list">${missing.map(m => `<span>${esc(m)}</span>`).join('')}</div>
+          <button type="button" class="tc-config-model-btn" data-config-models>打开 Tela 模型管家下载 →</button>
+        </div>` : (configModelStatus ? '<div class="tc-config-ready">✓ 已检测到显式引用模型</div>' : '');
+      return `
+      <div class="tc-config-card" data-config-use="${esc(c.id)}" role="button" tabindex="0">
+        <div class="tc-config-card-top">
+          <span class="tc-config-task">${esc(c.taskLabel)}</span>
+          <span class="tc-config-badge">${esc(c.badge || '预设')}</span>
+        </div>
+        <b>${esc(c.name)}</b>
+        <p>${esc(c.desc || '参数、LoRA、采样与二采配置与 Tela 工作台保持一致。')}</p>
+        ${missingHtml}
+        <span class="tc-config-use">建立已连线节点 →</span>
+      </div>`;
+    }).join('');
+  }
+
+  async function importConfigJsonFile(file) {
+    if (!file) return;
+    try {
+      const raw = await file.text();
+      const parsed = JSON.parse(raw);
+      const bodies = [];
+
+      if (parsed?.bundle && Array.isArray(parsed.recipes)) {
+        parsed.recipes.filter(x => x && typeof x === 'object' && (x.params || x.slots)).forEach((item, i) => {
+          bodies.push({
+            name: String(item.name || `${file.name} #${i + 1}`),
+            desc: item.desc || '从画布配置中心导入的配置合集',
+            author: item.author || '',
+            origin: item.origin || 'imported',
+            badge: item.badge || '导入配置',
+            source: item.source || 'tela_preset_v2',
+            schema_version: item.schema_version || 2,
+            target_task: item.target_task || 'video',
+            recommended_vram_gb: item.recommended_vram_gb || 12,
+            required_models: item.required_models || [],
+            scene_tags: item.scene_tags || ['导入配置'],
+            slots: item.slots || {},
+            params: item.params || {}
+          });
+        });
+      } else if (parsed && typeof parsed === 'object' && (parsed.params || parsed.slots || parsed.schema_version)) {
+        bodies.push({
+          ...parsed,
+          name: String(parsed.name || file.name.replace(/\.json$/i, '')),
+          desc: parsed.desc || '从画布配置中心导入的 JSON 配置',
+          origin: parsed.origin || 'imported',
+          badge: parsed.badge || '导入配置',
+          source: parsed.source || parsed.origin || 'tela_preset_v2',
+          schema_version: parsed.schema_version || 2,
+          target_task: parsed.target_task || 'video',
+          required_models: parsed.required_models || [],
+          scene_tags: parsed.scene_tags || ['导入配置'],
+          slots: parsed.slots || {},
+          params: parsed.params || {}
+        });
+      } else {
+        const comfy = await apiJson('/api/recipes/parse-comfy', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ raw_json: raw })
+        });
+        bodies.push({
+          name: comfy.suggested_name || file.name.replace(/\.json$/i, ''),
+          desc: '从 ComfyUI JSON 工作流提取的配置',
+          origin: 'comfyui',
+          badge: 'ComfyUI 提取',
+          source: 'comfyui',
+          schema_version: 2,
+          target_task: 'video',
+          required_models: comfy.params?.referenced_models || [],
+          scene_tags: ['ComfyUI提取'],
+          slots: {},
+          params: comfy.params || {}
+        });
+      }
+
+      if (!bodies.length) throw new Error('JSON 中没有可导入的 Tela 配置');
+      let lastRecipes = null;
+      for (const body of bodies) {
+        const res = await apiJson('/api/recipes', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body)
+        });
+        if (res?.recipes) lastRecipes = res.recipes;
+      }
+      if (lastRecipes) {
+        globalThis.recipes = lastRecipes;
+      }
+      if (typeof window.pwSyncProPresetBars === 'function') {
+        try { window.pwSyncProPresetBars(); } catch {}
+      }
+      await loadConfigPresets();
+      renderConfigCenter();
+      toast(`已导入 ${bodies.length} 套 JSON 配置`, 'success');
+    } catch (err) {
+      console.error(err);
+      toast(`JSON 导入失败：${err.message || err}`, 'error');
+    }
+  }
+
+  async function openConfigCenter(previousMode) {
+    const modal = $('#tcConfigModal', canvas);
+    if (!modal) return;
+    configOpenPreviousMode = previousMode || (state.canvasMode === 'config' ? 'config' : 'free');
+    configSelectionCommitted = false;
+    modal.hidden = false;
+    const grid = $('#tcConfigGrid', canvas);
+    if (grid) grid.innerHTML = '<div class="tc-config-loading">正在读取 Tela 工作台预设与模型状态…</div>';
+    try {
+      const [, status] = await Promise.all([
+        loadConfigPresets(),
+        loadConfigModelStatus()
+      ]);
+      configModelStatus = status;
+      renderConfigCenter();
+    } catch (err) {
+      if (grid) grid.innerHTML = `<div class="tc-config-loading">读取预设失败：${esc(err.message || err)}</div>`;
+    }
+  }
+
+  function payloadParams(payload) {
+    if (!payload) return {};
+    if (payload.params && typeof payload.params === 'object') return payload.params;
+    return payload;
+  }
+
+  function mapWorkbenchPayloadToNodeData(payload, card) {
+    const p = payloadParams(payload);
+    const videoMap = {
+      video_submode: 'submode', submode: 'submode', aspect: 'aspect', mp: 'mp', seconds: 'seconds',
+      negative_prompt: 'negativePrompt', seed: 'seed', batch_size: 'batch', batch: 'batch',
+      cfg: 'cfg', steps: 'steps', sampler: 'sampler', shift: 'shift', knots: 'knots',
+      lora: 'lora', lora_strength: 'loraStr', lora2: 'lora2', lora2_strength: 'lora2Str',
+      dwd_adapter: 'dwd', lora_mode: 'loraMode', dit_quant: 'ditQuant', attn_quant: 'attnQuant',
+      text_encoder: 'textEnc', vae_enc_quant: 'vaeEnc', vae_dec_quant: 'vaeDec',
+      audio_mode: 'audioMode', spark_mode: 'sparkMode', spark_tau: 'sparkTau',
+      spark_warmup: 'sparkWarm', spark_min_rows: 'sparkMinRows', spark_reblock_reuse: 'sparkReblock',
+      step_cache: 'stepCache', window_mode: 'windowMode', window_frames: 'windowFrames',
+      window_overlap: 'windowOverlap', scheduler: 'scheduler', ref_cache: 'refCache',
+      latent_upscaler: 'latentUpscaler', latent_upscaler_mode: 'latentMode', latent_mode: 'latentMode',
+      latent_upscaler_scale: 'latentScale', latent_scale: 'latentScale',
+      latent_upscaler_denoise: 'latentDenoise', latent_denoise: 'latentDenoise',
+      upscaler: 'upscaler', upscaler_scale: 'upScale', up_scale: 'upScale',
+      upscaler_detail: 'upDetail', upscaler_color_fix: 'upColorFix', upscaler_tile: 'upTile',
+      denoise: 'denoise', mask_grow: 'maskGrow', mask_feather: 'maskFeather',
+      diff_diffusion: 'diffDiffusion', facefix: 'facefix', prefer_role: 'preferRole',
+      role_input_mode: 'roleInputMode', keyframe_until: 'keyframeUntil',
+      dual_pass_enabled: 'dualPassEnabled', dual_pass_split_step: 'dualPassSplitStep',
+      dual_pass_sampler: 'dualPassSampler', dual_pass_spark_mode: 'dualPassSparkMode',
+      dual_pass_lora: 'dualPassLora', dual_pass_lora_strength: 'dualPassLoraStrength',
+      dual_pass_extra_loras: 'dualPassExtraLoras'
+    };
+    const imageMap = {
+      image_submode: 'imgSubmode', submode: 'imgSubmode', aspect: 'aspect', mp: 'mp', seed: 'seed',
+      batch_size: 'batch', batch: 'batch', cfg: 'cfg', steps: 'steps', sampler: 'sampler',
+      lora: 'lora', lora_strength: 'loraStr', checkpoint: 'checkpoint', dit_quant: 'ditQuant',
+      attn_quant: 'attnQuant', text_encoder: 'textEnc', image_vae: 'imgVae',
+      denoise: 'denoise', mask_grow: 'maskGrow', mask_feather: 'maskFeather',
+      diff_diffusion: 'diffDiffusion', facefix: 'facefix', upscaler: 'upscaler', up_scale: 'upScale'
+    };
+    const map = card.task === 'image' ? imageMap : videoMap;
+    const d = {};
+    Object.entries(map).forEach(([from, to]) => {
+      if (p[from] !== undefined && p[from] !== null && p[from] !== '') d[to] = p[from];
+    });
+    const normalizeLoras = list => Array.isArray(list) ? list.map(x => ({
+      file: x.file || x.filename || x.name || '',
+      strength: Number(x.strength ?? x.lora_strength ?? 0.8),
+      mode: x.mode || x.lora_mode || 'auto'
+    })).filter(x => x.file) : null;
+    const extra = normalizeLoras(p.extra_loras ?? p.loras?.extra);
+    if (extra) d.extraLoras = extra;
+    const dualExtra = normalizeLoras(p.dual_pass_extra_loras ?? p.dual_pass?.pass2_extra_loras);
+    if (dualExtra) d.dualPassExtraLoras = dualExtra;
+    if (p.dual_pass_enabled !== undefined) d.dualPassEnabled = !!p.dual_pass_enabled;
+    if (p.dual_pass_split_step !== undefined) d.dualPassSplitStep = Number(p.dual_pass_split_step) || 0;
+    if (p.dual_pass_sampler !== undefined) d.dualPassSampler = p.dual_pass_sampler;
+    if (p.dual_pass_spark_mode !== undefined) d.dualPassSparkMode = p.dual_pass_spark_mode;
+    if (card.task === 'image' && /^\d+(?:\.\d+)?$/.test(String(d.mp || ''))) d.mp = `${d.mp}mp`;
+    if (d.lora2 === 'none') d.lora2 = '';
+    if (d.dualPassLora === 'none') d.dualPassLora = '';
+    return d;
+  }
+
+  function mergeMappedPresetData(primary, fallback) {
+    const a = primary && typeof primary === 'object' ? primary : {};
+    const b = fallback && typeof fallback === 'object' ? fallback : {};
+    const out = { ...b, ...a };
+    ['extraLoras', 'dualPassExtraLoras', 'directRefs'].forEach(key => {
+      const aHas = Array.isArray(a[key]) && a[key].some(x => x && (x.file || x.path || x.url || x.name));
+      const bHas = Array.isArray(b[key]) && b[key].some(x => x && (x.file || x.path || x.url || x.name));
+      if (!aHas && bHas) out[key] = b[key];
+    });
+    return out;
+  }
+
+  function recipePayloadForMapping(card) {
+    const recipe = card?.recipe;
+    if (!recipe) return null;
+    if (recipe.params && typeof recipe.params === 'object' && Object.keys(recipe.params).length) {
+      return { params: recipe.params };
+    }
+    const slots = recipe.slots;
+    if (!slots || typeof slots !== 'object') return null;
+    const flat = {};
+    ['base', 'sampling', 'loras', 'upscale', 'hardware', 'bonus', 'dual_pass'].forEach(group => {
+      const s = slots[group];
+      if (!s || typeof s !== 'object') return;
+      Object.entries(s).forEach(([k, v]) => {
+        if (v !== undefined && v !== null && v !== '') flat[k] = v;
+      });
+    });
+    if (slots.loras) {
+      if (slots.loras.primary !== undefined) flat.lora = slots.loras.primary;
+      if (slots.loras.primary_strength !== undefined) flat.lora_strength = slots.loras.primary_strength;
+      if (slots.loras.secondary !== undefined) flat.lora2 = slots.loras.secondary;
+      if (slots.loras.secondary_strength !== undefined) flat.lora2_strength = slots.loras.secondary_strength;
+      if (Array.isArray(slots.loras.extra)) flat.extra_loras = slots.loras.extra;
+    }
+    if (slots.upscale) {
+      flat.latent_upscaler = slots.upscale.latent_enabled ? (slots.upscale.latent || 'on') : 'off';
+      flat.upscaler = slots.upscale.pixel_enabled ? (slots.upscale.pixel || 'on') : 'off';
+    }
+    if (slots.dual_pass) {
+      const dp = slots.dual_pass;
+      flat.dual_pass_enabled = !!dp.enabled;
+      flat.dual_pass_split_step = dp.split_step ?? dp.splitStep ?? 0;
+      flat.dual_pass_sampler = dp.pass2_sampler ?? dp.sampler ?? '';
+      flat.dual_pass_spark_mode = dp.pass2_spark_mode ?? dp.sparkMode ?? '';
+      flat.dual_pass_lora = dp.pass2_lora ?? dp.lora ?? '';
+      flat.dual_pass_lora_strength = dp.pass2_lora_strength ?? dp.lora_strength ?? dp.loraStrength ?? 0.8;
+      flat.dual_pass_extra_loras = dp.pass2_extra_loras ?? dp.extra_loras ?? dp.extraLoras ?? [];
+    }
+    return { params: flat };
+  }
+
+  function planConfigInputs(card, data) {
+    const text = `${card.name} ${card.fullName} ${card.desc} ${JSON.stringify(card.recipe?.params || {})} ${JSON.stringify(card.recipe?.slots || {})}`.toLowerCase();
+    const sub = String(data.submode || data.imgSubmode || '').toLowerCase();
+    if (sub === 'fl2va' || text.includes('首尾帧')) {
+      return [
+        { port: 'first', title: '首帧素材', kind: 'asset' },
+        { port: 'last', title: '尾帧素材', kind: 'asset' }
+      ];
+    }
+    if (sub === 'inpaint' || text.includes('扩画幅') || text.includes('去杂物') || text.includes('涂抹') || text.includes('救片')) {
+      return [{ port: 'refs', title: '待处理视频/图片', kind: 'asset' }];
+    }
+    if (card.task === 'image') return [{ port: 'refs', title: '参考图（可选）', kind: 'asset', category: 'image' }];
+    if (card.task === 'swap') {
+      return [
+        { port: 'refs', title: '角色照片 / 融图', kind: 'asset', category: 'image' },
+        { port: 'refs', title: '原动作视频', kind: 'asset', category: 'video' }
+      ];
+    }
+    if (sub === 'multiref' || sub === 'ref2va' || text.includes('ref2va') || text.includes('换人') || text.includes('多参') || text.includes('图生') || text.includes('参考')) {
+      return [{ port: 'refs', title: '参考素材（可多选）', kind: 'asset' }];
+    }
+    if (data.audioMode === 'custom_file' || text.includes('音频驱动') || text.includes('对口型')) {
+      return [{ port: 'audio', title: '驱动音频', kind: 'audio' }];
+    }
+    return [];
+  }
+
+  async function applyConfigCardToWorkbench(card) {
+    if (card.apply === 'pw' && typeof window.pwApplyPresetToPro === 'function') {
+      await window.pwApplyPresetToPro(card.task, card.value);
+    } else if (typeof window.applyRecipe === 'function') {
+      const ret = window.applyRecipe(card.id, { preserveCanvas: true });
+      if (ret && typeof ret.then === 'function') await ret;
+    } else {
+      throw new Error('Tela 工作台预设接口尚未就绪，请先在主工作台打开一次预设中心');
+    }
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    await new Promise(resolve => setTimeout(resolve, 90));
+  }
+
+  async function createPresetGraph(cardId) {
+    const card = configPresetCache.find(c => String(c.id) === String(cardId) || c.value === cardId);
+    if (!card) return;
+    const useBtn = $(`[data-config-use="${CSS.escape(card.id)}"]`, canvas);
+    if (useBtn) { useBtn.disabled = true; useBtn.textContent = '正在建立预设…'; }
+    beginHistoryBatch();
+    try {
+      await applyConfigCardToWorkbench(card);
+      const recipePayload = recipePayloadForMapping(card);
+      const recipeMapped = recipePayload ? mapWorkbenchPayloadToNodeData(recipePayload, card) : {};
+      let liveMapped = {};
+      try {
+        const payload = typeof window.buildTaskPayload === 'function' ? window.buildTaskPayload(true) : null;
+        if (payload) liveMapped = mapWorkbenchPayloadToNodeData(payload, card);
+      } catch (err) { console.warn('payload hydrate failed', err); }
+      const mapped = mergeMappedPresetData(liveMapped, recipeMapped);
+
+      const rect = stage.getBoundingClientRect();
+      const center = screenToWorld(rect.left + rect.width / 2, rect.top + rect.height / 2);
+      const genType = card.task === 'image' ? 'image' : 'video';
+      const gen = addNode(genType, center.x + 80, center.y - 40, {
+        ...mapped,
+        title: card.name,
+        presetId: card.apply === 'recipe' ? card.id : (card.recipe?.id || card.nativeId || ''),
+        presetValue: card.value,
+        presetName: card.fullName || card.name,
+        presetTask: card.task,
+        presetApply: card.apply,
+        presetLocked: true,
+        ui: { openGroup: 'ref' }
+      }, { silent: true });
+
+      const inputs = planConfigInputs(card, mapped);
+      inputs.forEach((spec, i) => {
+        const assetData = { title: spec.title };
+        if (spec.category) assetData.category = spec.category;
+        const asset = addNode(spec.kind, center.x - 430, center.y - 80 + i * 190, assetData, { silent: true });
+        addEdge(asset.id, gen.id, spec.port, { silent: true });
+      });
+      const promptNode = addNode('text', center.x - 430, center.y - 250, { title: '提示词', text: '' }, { silent: true });
+      addEdge(promptNode.id, gen.id, 'prompt', { silent: true });
+
+      state.canvasMode = 'config';
+      state.foolproof = state.foolproof !== false;
+      saveState();
+      applyCanvasModeUi();
+      configSelectionCommitted = true;
+      closeConfigCenter();
+      selectNodes([gen.id], gen.id);
+      renderAll();
+      toast(`已按工作台预设建立「${card.name}」节点`, 'success');
+    } catch (err) {
+      console.error(err);
+      toast(err.message || String(err), 'error');
+      if (useBtn) { useBtn.disabled = false; useBtn.textContent = '建立已连线节点 →'; }
+    } finally {
+      endHistoryBatch();
+    }
+  }
+
+  async function applyBoundPresetBeforeRun(n, force = false) {
+    if (!n.data.presetValue && !n.data.presetId) return;
+    if (!force && !isPresetLocked(n)) return;
+    try {
+      if (n.data.presetApply === 'pw' && typeof window.pwApplyPresetToPro === 'function') {
+        await window.pwApplyPresetToPro(n.data.presetTask || 'video', n.data.presetValue);
+      } else if (typeof window.applyRecipe === 'function' && n.data.presetId) {
+        const ret = window.applyRecipe(n.data.presetId, { preserveCanvas: true });
+        if (ret && typeof ret.then === 'function') await ret;
+      }
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      await new Promise(resolve => setTimeout(resolve, 90));
+    } catch (err) {
+      console.warn('apply bound preset failed', err);
+    }
+  }
+
   function shotTable(n) {
     const shots = n.data.shots || [];
     if (!shots.length) return `<div class="tc-media-empty">粘贴剧本后点击“解析分镜”，将自动拆成可编辑镜头。</div>`;
@@ -1126,32 +1998,52 @@
         <div class="tc-field"><span class="tc-label">音频输出</span><select class="tc-select" data-field="audioMode">${audioOptionsHtml(audioVals, d.audioMode)}</select></div>
         <div class="tc-inline-hint">接入音频节点后会自动切换为外部音轨驱动；也可手动选择继承原声或静音。</div>
       `) : '';
-      const extraLoraList = Array.isArray(d.extraLoras) ? d.extraLoras : [];
-      const extraLoraRows = extraLoraList.map((item, idx) => `
+      const loraSelectId = isVideo ? 'pvLora' : 'piLora';
+      const loraRowsHtml = (listKey, list) => (Array.isArray(list) ? list : []).map((item, idx) => `
         <div class="tc-extra-row">
-          <select class="tc-select" data-extra-idx="${idx}" data-extra-field="file">${pairSelectHtml(isVideo ? 'pvLora' : 'piLora', item.file || '', { allowEmpty: true, emptyLabel: '选择 LoRA…' })}</select>
-          <input class="tc-input" type="number" min="0" max="2" step="0.05" data-extra-idx="${idx}" data-extra-field="strength" value="${esc(item.strength ?? 0.8)}" title="强度" />
-          <select class="tc-select" data-extra-idx="${idx}" data-extra-field="mode" title="挂载模式">
+          <select class="tc-select" data-lora-list="${listKey}" data-extra-idx="${idx}" data-extra-field="file">${pairSelectHtml(loraSelectId, item.file || '', { allowEmpty: true, emptyLabel: '选择 LoRA…' })}</select>
+          <input class="tc-input" type="number" min="0" max="2" step="0.05" data-lora-list="${listKey}" data-extra-idx="${idx}" data-extra-field="strength" value="${esc(item.strength ?? 0.8)}" title="强度" />
+          <select class="tc-select" data-lora-list="${listKey}" data-extra-idx="${idx}" data-extra-field="mode" title="挂载模式">
             <option value="auto" ${(item.mode || 'auto') === 'auto' ? 'selected' : ''}>auto</option>
             <option value="branch" ${item.mode === 'branch' ? 'selected' : ''}>branch</option>
             <option value="fold" ${item.mode === 'fold' ? 'selected' : ''}>fold</option>
             <option value="ref" ${item.mode === 'ref' ? 'selected' : ''}>ref</option>
           </select>
-          <button type="button" class="tc-icon-btn tc-extra-remove" data-act="remove-extra-lora" data-idx="${idx}" title="移除">×</button>
+          <button type="button" class="tc-icon-btn tc-extra-remove" data-act="remove-lora-row" data-list="${listKey}" data-idx="${idx}" title="移除">×</button>
         </div>`).join('');
       const extraLoraBlock = `
         <div class="tc-extra-head">
           <span>附加 LoRA（不限数量）</span>
-          <button type="button" class="tc-mini" data-act="add-extra-lora">+ 添加 LoRA</button>
+          <button type="button" class="tc-mini" data-act="add-lora-row" data-list="extraLoras">+ 添加 LoRA</button>
         </div>
-        ${extraLoraRows || '<div class="tc-inline-hint">主 LoRA 之外可继续叠加多个 LoRA，每个独立设置强度和挂载模式。</div>'}
+        ${loraRowsHtml('extraLoras', d.extraLoras) || '<div class="tc-inline-hint">主/副 LoRA 之外可继续叠加多个 LoRA，每个独立设置强度和挂载模式。</div>'}
       `;
+      const secondaryLoraBlock = isVideo ? `
+        <div class="tc-row">
+          <div class="tc-field"><span class="tc-label">副 LoRA</span><select class="tc-select" data-field="lora2">${pairSelectHtml(loraSelectId, d.lora2 || '', { allowEmpty: true, emptyLabel: '不使用副 LoRA' })}</select></div>
+          <div class="tc-field"><span class="tc-label">强度</span><input class="tc-input" type="number" min="0" max="2" step="0.05" data-field="lora2Str" value="${esc(d.lora2Str ?? 0.8)}" /></div>
+        </div>` : '';
+      const dualLoraBlock = isVideo ? `
+        <div class="tc-dual-lora">
+          <label class="tc-check"><input type="checkbox" data-field="dualPassEnabled" ${d.dualPassEnabled ? 'checked' : ''} /> 双采第二段 LoRA</label>
+          <div class="tc-row">
+            <div class="tc-field"><span class="tc-label">二采主 LoRA</span><select class="tc-select" data-field="dualPassLora" ${d.dualPassEnabled ? '' : 'disabled'}>${pairSelectHtml(loraSelectId, d.dualPassLora || '', { allowEmpty: true, emptyLabel: '跟随工作台 / 不指定' })}</select></div>
+            <div class="tc-field"><span class="tc-label">强度</span><input class="tc-input" type="number" min="0" max="2" step="0.05" data-field="dualPassLoraStrength" value="${esc(d.dualPassLoraStrength ?? 0.8)}" ${d.dualPassEnabled ? '' : 'disabled'} /></div>
+          </div>
+          <div class="tc-extra-head">
+            <span>二采附加 LoRA</span>
+            <button type="button" class="tc-mini" data-act="add-lora-row" data-list="dualPassExtraLoras" ${d.dualPassEnabled ? '' : 'disabled'}>+ 添加</button>
+          </div>
+          ${loraRowsHtml('dualPassExtraLoras', d.dualPassExtraLoras) || '<div class="tc-inline-hint">启用双采后，这里对应工作台第二段接力 LoRA。</div>'}
+        </div>` : '';
       const loraPanel = paramPanel('lora', openGroup, `
         <div class="tc-row">
           <div class="tc-field"><span class="tc-label">主 LoRA</span><select class="tc-select" data-field="lora">${optionsHtml(loraVals, d.lora, true)}</select></div>
           <div class="tc-field"><span class="tc-label">强度</span><input class="tc-input" type="number" step="0.05" data-field="loraStr" value="${esc(d.loraStr)}" /></div>
         </div>
+        ${secondaryLoraBlock}
         ${extraLoraBlock}
+        ${dualLoraBlock}
       `);
       const modelPanel = isVideo ? paramPanel('model', openGroup, `
         <div class="tc-row">
@@ -1202,15 +2094,27 @@
         <div class="tc-field"><span class="tc-label">文本编码器</span><select class="tc-select" data-field="textEnc">${pairSelectHtml('piTextEnc', d.textEnc || '', { allowEmpty: true, emptyLabel: '自动' })}</select></div>
         <label class="tc-check"><input type="checkbox" data-field="keepRaw" ${d.keepRaw ? 'checked' : ''} /> 保持原提示词纯净，不自动补前缀</label>
       `);
+      const editImages = Array.isArray(d.editImages) ? d.editImages : [];
+      const activeEditImage = editImages.find(x => x.id === d.activeEditImageId) || editImages[0] || null;
+      const editGalleryHtml = editImages.length ? `
+        <div class="tc-edit-gallery">
+          ${editImages.map((item, idx) => `
+            <div class="tc-edit-thumb ${activeEditImage?.id === item.id ? 'active' : ''}" data-act="select-edit-image" data-id="${esc(item.id)}" title="点击切换为当前编辑图片">
+              ${mediaThumb(item.image)}
+              <b>${esc(item.image?.name || `图片 ${idx + 1}`)}</b>
+              ${item.mask ? '<i class="tc-edit-has-mask">遮罩</i>' : ''}
+              <button type="button" class="tc-icon-btn tc-edit-remove" data-act="remove-edit-image" data-id="${esc(item.id)}" title="移除该图">×</button>
+            </div>`).join('')}
+        </div>` : '<div class="tc-inline-hint">可一次上传多张待修图片，并在图片列表中选择当前要涂鸦的一张。</div>';
       const inpaintPanel = !isVideo ? paramPanel('inpaint', openGroup, `
         <div class="tc-row">
-          <button type="button" class="tc-mini" data-act="pick-upload" data-role="canvas">${d.canvas ? '替换原图' : '上传原图'}</button>
-          <button type="button" class="tc-mini" data-act="pick-upload" data-role="mask">${d.mask ? '替换遮罩' : '上传遮罩'}</button>
-          <button type="button" class="tc-mini" data-act="open-mask-editor" ${d.canvas ? '' : 'disabled'} title="在原图上涂鸦/羽化绘制遮罩">图片编辑</button>
+          <button type="button" class="tc-mini" data-act="pick-upload" data-role="canvas" data-multiple="true">${d.canvas ? '继续添加图片' : '上传图片'}</button>
+          <button type="button" class="tc-mini" data-act="pick-upload" data-role="mask">${d.mask ? '替换当前遮罩' : '上传遮罩'}</button>
+          <button type="button" class="tc-mini primary" data-act="open-mask-editor" ${d.canvas ? '' : 'disabled'} title="从已上传图片中选择并涂鸦">图片编辑</button>
         </div>
+        ${editGalleryHtml}
         <div class="tc-ref-list">
-          ${d.canvas ? `<div class="tc-ref-item">${mediaThumb(d.canvas)}<div class="tc-ref-meta"><b>${esc(d.canvas.name || '原图')}</b><span>白=重绘区域，黑=保留区域</span></div></div>` : ''}
-          ${d.mask ? `<div class="tc-ref-item">${mediaThumb(d.mask)}<div class="tc-ref-meta"><b>${esc(d.mask.name || '遮罩')}</b><span>黑白遮罩</span></div></div>` : ''}
+          ${activeEditImage?.mask ? `<div class="tc-ref-item">${mediaThumb(activeEditImage.mask)}<div class="tc-ref-meta"><b>${esc(activeEditImage.mask.name || '当前遮罩')}</b><span>白=重绘区域，黑=保留区域</span></div></div>` : ''}
         </div>
         <div class="tc-row three">
           <div class="tc-field"><span class="tc-label">denoise</span><input class="tc-input" type="number" min="0.05" max="1" step="0.05" data-field="denoise" value="${esc(d.denoise ?? 0.75)}" /></div>
@@ -1419,7 +2323,7 @@
           ${imageQualityPanel}
           ${advancedPanel}
           <input type="file" hidden data-file-input data-upload-role="refs" multiple accept="${isVideo ? 'image/*,video/*,audio/*' : 'image/*'}" />
-          ${!isVideo ? `<input type="file" hidden data-file-input data-upload-role="canvas" accept="image/*" />
+          ${!isVideo ? `<input type="file" hidden data-file-input data-upload-role="canvas" accept="image/*" multiple />
           <input type="file" hidden data-file-input data-upload-role="mask" accept="image/*" />` : ''}
           ${d.error ? `<div class="tc-node-error"><div class="tc-toast error" style="position:static;max-width:none">${esc(d.error)}</div>${d.errorCode === 'model_not_ready' ? '<button type="button" class="tc-mini tc-error-action" data-act="open-models">打开模型管家</button>' : ''}</div>` : ''}
           ${mediaHtml(n)}
@@ -1477,8 +2381,10 @@
         <input type="file" hidden data-file-input accept="image/*,video/*,audio/*" />`;
     }
 
-    return `<div class="tc-node ${d.status === 'running' || d.status === 'queued' ? 'running' : ''} ${d.status === 'done' ? 'done' : ''} ${d.status === 'error' ? 'error' : ''}" data-node-id="${n.id}" data-node-type="${n.type}" style="left:${n.x}px;top:${n.y}px;width:${n.width}px">
-      ${head}<div class="tc-node-body">${body}</div>
+    const locked = isPresetLocked(n);
+    const lockBanner = locked ? `<div class="tc-preset-lock"><span>🔒 ${esc(d.presetName || '工作台预设')} · 关键参数已锁定</span><small>可改提示词、替换/连接素材；关闭顶部“防呆联动”后可解锁</small></div>` : '';
+    return `<div class="tc-node ${d.status === 'running' || d.status === 'queued' ? 'running' : ''} ${d.status === 'done' ? 'done' : ''} ${d.status === 'error' ? 'error' : ''} ${locked ? 'preset-locked' : ''}" data-node-id="${n.id}" data-node-type="${n.type}" style="left:${n.x}px;top:${n.y}px;width:${n.width}px">
+      ${head}<div class="tc-node-body">${lockBanner}${body}</div>
     </div>`;
   }
 
@@ -1643,24 +2549,21 @@
     });
   }
 
-  function createGroupFromSelection() {
-    const ids = selectedNodeIds();
-    if (ids.length < 2) {
+  function createGroupFromSelection(idsArg = null, options = {}) {
+    const ids = Array.isArray(idsArg) && idsArg.length ? [...new Set(idsArg)] : selectedNodeIds();
+    if (ids.length < 2 && !options.allowSingle) {
       toast('请先框选至少 2 个节点', 'error');
-      return;
+      return null;
     }
-    const existing = new Set();
+    if (!options.skipHistory) pushHistory();
     state.groups = (state.groups || []).filter(g => {
       const overlap = g.nodeIds.some(id => ids.includes(id));
-      if (overlap) {
-        g.nodeIds = g.nodeIds.filter(id => !ids.includes(id));
-        existing.add(g.id);
-      }
+      if (overlap) g.nodeIds = g.nodeIds.filter(id => !ids.includes(id));
       return g.nodeIds.length;
     });
     const group = {
       id: uid('group'),
-      name: `分组 ${state.groups.length + 1}`,
+      name: options.name || `分组 ${state.groups.length + 1}`,
       nodeIds: ids,
       color: ['#8b7cff', '#22c55e', '#38bdf8', '#f59e0b', '#ec4899'][state.groups.length % 5]
     };
@@ -1669,13 +2572,69 @@
       const n = getNode(id);
       if (n) n.data.groupId = group.id;
     });
-    renderGroups();
+    if (options.renderAll) renderAll();
+    else renderGroups();
     saveState();
-    requestAnimationFrame(() => {
-      const input = world?.querySelector(`[data-group-name="${group.id}"]`);
-      if (input) { input.focus(); input.select(); }
+    if (options.focusName !== false) {
+      requestAnimationFrame(() => {
+        const input = world?.querySelector(`[data-group-name="${group.id}"]`);
+        if (input) { input.focus(); input.select(); }
+      });
+    }
+    if (!options.silentToast) toast(`已创建分组：${group.name}，可直接在分组标题中命名`, 'success');
+    return group;
+  }
+
+  function alignSelectedNodesToGrid(ids) {
+    const nodes = ids.map(getNode).filter(Boolean);
+    if (nodes.length < 2) return;
+    const gapX = 46;
+    const gapY = 46;
+    const sizes = nodes.map(n => {
+      const el = world?.querySelector(`.tc-node[data-node-id="${CSS.escape(n.id)}"]`);
+      return {
+        w: Math.max(280, el?.offsetWidth || n.width || 348),
+        h: Math.max(180, el?.offsetHeight || 360)
+      };
     });
-    toast(`已创建分组：${group.name}`, 'success');
+    const cellW = Math.max(...sizes.map(s => s.w));
+    const cellH = Math.max(...sizes.map(s => s.h));
+    const cols = Math.max(1, Math.ceil(Math.sqrt(nodes.length)));
+    const rows = Math.ceil(nodes.length / cols);
+    const totalW = cols * cellW + (cols - 1) * gapX;
+    const totalH = rows * cellH + (rows - 1) * gapY;
+    const minX = Math.min(...nodes.map(n => n.x));
+    const minY = Math.min(...nodes.map(n => n.y));
+    const maxX = Math.max(...nodes.map((n, i) => n.x + sizes[i].w));
+    const maxY = Math.max(...nodes.map((n, i) => n.y + sizes[i].h));
+    const startX = Math.round(minX + ((maxX - minX) - totalW) / 2);
+    const startY = Math.round(minY + ((maxY - minY) - totalH) / 2);
+    nodes.forEach((n, i) => {
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      n.x = startX + col * (cellW + gapX);
+      n.y = startY + row * (cellH + gapY);
+    });
+    renderAll();
+    saveState();
+  }
+
+  function alignAndGroupSelection() {
+    const ids = selectedNodeIds();
+    if (ids.length < 2) {
+      toast('请先框选至少 2 个节点，再对齐并建组', 'error');
+      return;
+    }
+    beginHistoryBatch();
+    try {
+      alignSelectedNodesToGrid(ids);
+      createGroupFromSelection(ids, { skipHistory: true, renderAll: true });
+      endHistoryBatch();
+    } catch (err) {
+      endHistoryBatch();
+      console.warn('align group failed', err);
+      toast('对齐建组失败', 'error');
+    }
   }
 
   function renameGroup(id, name) {
@@ -1688,6 +2647,7 @@
   function ungroup(id) {
     const group = state.groups.find(g => g.id === id);
     if (!group) return;
+    pushHistory();
     group.nodeIds.forEach(nodeId => {
       const n = getNode(nodeId);
       if (n && n.data.groupId === id) n.data.groupId = '';
@@ -1704,6 +2664,8 @@
     const grid = $('.tc-grid', canvas);
     if (grid) grid.style.backgroundPosition = `${state.view.x}px ${state.view.y}px`;
     if (grid) grid.style.backgroundSize = `${24 * state.view.z}px ${24 * state.view.z}px`;
+    const zoomLabel = $('#tcZoomReset', canvas);
+    if (zoomLabel) zoomLabel.textContent = `${Math.round((Number(state.view.z) || 1) * 100)}%`;
   }
 
   function fitView() {
@@ -1815,8 +2777,25 @@
     if (role === 'refs') {
       n.data.directRefs = n.data.directRefs || [];
       n.data.directRefs.push(media);
-    } else if (role === 'canvas' || role === 'mask') {
-      n.data[role] = media;
+    } else if (role === 'canvas') {
+      n.data.editImages = Array.isArray(n.data.editImages) ? n.data.editImages : [];
+      const item = {
+        id: uid('editimg'),
+        image: media,
+        mask: null
+      };
+      n.data.editImages.push(item);
+      n.data.activeEditImageId = item.id;
+      n.data.canvas = media;
+      n.data.mask = null;
+    } else if (role === 'mask') {
+      n.data.mask = media;
+      const active = (n.data.editImages || []).find(x => x.id === n.data.activeEditImageId)
+        || (n.data.editImages || [])[0];
+      if (active) {
+        active.mask = media;
+        n.data.activeEditImageId = active.id;
+      }
     } else {
       n.data.media = media;
       if (n.type === 'asset' && (!n.data.category || n.data.category === 'image')) {
@@ -2196,14 +3175,54 @@
       toast('当前 Tela 版本没有可用的 AI 写词接口', 'error');
       return;
     }
-    if (isVideo) window.syncVidField?.('prompt', n.data.prompt || '');
-    else window.syncImgField?.('prompt', n.data.prompt || '');
+    const promptText = resolvePrompt(n);
+    const telaState = window.__telaState || createNativeStateProxy(n.type);
+    if (isVideo) {
+      const refs = [
+        ...(n.data.directRefs || []),
+        ...connectedMedia(n, 'refs')
+      ].map(mediaToRef);
+      const first = connectedMedia(n, 'first')[0] || null;
+      const last = connectedMedia(n, 'last')[0] || null;
+      let vMode = n.data.submode || 'standard';
+      if (first || last) vMode = (vMode === 'multiref' && refs.length > 0) ? 'multiref' : 'fl2va';
+      else if (vMode !== 'fl2va' && (refs.length > 1 || refs.some(m => m.media_type === 'video' || m.media_type === 'audio'))) vMode = 'multiref';
+      telaState.video.submode = vMode;
+      telaState.video.multiItems = refs;
+      telaState.video.singlePath = refs[0]?.path || '';
+      telaState.video.singleUrl = refs[0]?.url || '';
+      telaState.video.singleName = refs[0]?.name || '';
+      telaState.video.firstPath = first?.path || '';
+      telaState.video.firstUrl = first?.url || '';
+      telaState.video.firstName = first?.name || '';
+      telaState.video.lastPath = last?.path || '';
+      telaState.video.lastUrl = last?.url || '';
+      telaState.video.lastName = last?.name || '';
+      telaState.video.canvasPath = n.data.canvas?.path || '';
+      telaState.video.seconds = Number(n.data.seconds) || 5;
+      telaState.video.prompt = promptText;
+      window.syncVidField?.('prompt', promptText);
+    } else {
+      const refs = [
+        ...(n.data.directRefs || []),
+        ...connectedMedia(n, 'refs').filter(m => (m.media_type || inferMediaType(m.path)) === 'image')
+      ].map(mediaToRef);
+      telaState.image.submode = n.data.imgSubmode || 'standard';
+      telaState.image.refs = refs;
+      telaState.image.canvasPath = n.data.canvas?.path || '';
+      telaState.image.canvasUrl = n.data.canvas?.url || '';
+      telaState.image.canvasName = n.data.canvas?.name || '';
+      telaState.image.aspect = n.data.aspect || telaState.image.aspect || '';
+      telaState.image.facefix = !!n.data.facefix;
+      telaState.image.prompt = promptText;
+      window.syncImgField?.('prompt', promptText);
+    }
     const original = btn.textContent;
     btn.disabled = true;
     btn.textContent = '扩写中…';
     try {
       await fn(btn);
-      const generated = window.__telaState?.[n.type]?.prompt;
+      const generated = window.__telaState?.[n.type]?.prompt || telaState?.[n.type]?.prompt;
       if (generated && String(generated).trim()) {
         n.data.prompt = String(generated).trim();
         replaceNode(n.id);
@@ -2374,13 +3393,26 @@
     const d = n.data;
     const items = [];
     if (d.lora && !['none', 'auto', ''].includes(String(d.lora).toLowerCase())) {
-      items.push(`${d.lora} · ${Number(d.loraStr) || 0}`);
+      items.push(`主 ${d.lora} · ${Number(d.loraStr) || 0}`);
+    }
+    if (d.lora2 && !['none', 'auto', ''].includes(String(d.lora2).toLowerCase())) {
+      items.push(`副 ${d.lora2} · ${Number(d.lora2Str) || 0}`);
     }
     (d.extraLoras || []).forEach(l => {
       if (l?.file && !['none', 'auto'].includes(String(l.file).toLowerCase())) {
         items.push(`${l.file} · ${Number(l.strength) || 0}`);
       }
     });
+    if (d.dualPassEnabled) {
+      if (d.dualPassLora && !['none', 'auto', ''].includes(String(d.dualPassLora).toLowerCase())) {
+        items.push(`二采 ${d.dualPassLora} · ${Number(d.dualPassLoraStrength) || 0}`);
+      }
+      (d.dualPassExtraLoras || []).forEach(l => {
+        if (l?.file && !['none', 'auto'].includes(String(l.file).toLowerCase())) {
+          items.push(`二采 ${l.file} · ${Number(l.strength) || 0}`);
+        }
+      });
+    }
     return items.length ? items.join('；') : '无';
   }
 
@@ -3072,7 +4104,9 @@
     if (!n || (n.type !== 'image' && n.type !== 'video')) return;
     if (n.data.status === 'running' || n.data.status === 'queued') return;
     const prompt = resolvePrompt(n);
-    if (!prompt) { toast('请先填写提示词或连接文本/脚本节点', 'error'); return; }
+    if (!prompt && n.data.presetTask !== 'swap') { toast('请先填写提示词或连接文本/脚本节点', 'error'); return; }
+
+    await applyBoundPresetBeforeRun(n, false);
 
     n.data.submittedAt = new Date().toISOString();
     n.data.status = 'running';
@@ -3141,6 +4175,38 @@
         await preflight('image', payload);
         const res = await window.submitGeneration(true, false);
         await acceptSubmittedTask(n, res, prompt);
+      } else if (n.data.presetTask === 'swap') {
+        window.setTask('swap');
+        const rawRefs = [
+          ...(n.data.directRefs || []),
+          ...connectedMedia(n, 'refs')
+        ];
+        const mediaKind = m => m.media_type || inferMediaType(m.path || m.url || '');
+        const roleMedia = rawRefs.find(m => mediaKind(m) === 'image');
+        const guideMedia = rawRefs.find(m => mediaKind(m) === 'video');
+        if (!roleMedia || !guideMedia) {
+          throw new Error('换人节点需要连接或上传 1 张角色图片和 1 个原动作视频');
+        }
+        const extraRoles = rawRefs
+          .filter(m => m !== roleMedia && mediaKind(m) === 'image')
+          .map(mediaToRef);
+        if (telaState.swap) {
+          telaState.swap.rolePath = roleMedia.path || '';
+          telaState.swap.roleUrl = roleMedia.url || '';
+          telaState.swap.roleName = roleMedia.name || '';
+          telaState.swap.vidPath = guideMedia.path || '';
+          telaState.swap.vidUrl = guideMedia.url || '';
+          telaState.swap.vidName = guideMedia.name || '';
+          telaState.swap.extraRefs = extraRoles;
+          telaState.swap.customPrompt = prompt || '';
+          telaState.swap.outName = n.data.title || 'canvas_swap';
+        }
+        if (window.syncSwapField) window.syncSwapField('customPrompt', prompt || '');
+        setDomValue('pSwapCustomPrompt', prompt || '');
+        const swapPayload = window.buildTaskPayload(true);
+        await preflight('swap', swapPayload);
+        const swapRes = await window.submitGeneration(true, false);
+        await acceptSubmittedTask(n, swapRes, prompt || '换人任务');
       } else {
         window.setTask('video');
         const refs = [
@@ -3183,9 +4249,22 @@
         setDomValue('pvDitQuant', n.data.ditQuant || 'auto');
         setDomValue('pvAttnQuant', n.data.attnQuant || 'auto');
         setDomValue('pvTextEnc', n.data.textEnc || '');
-        setDomValue('pvLora2', '');
-        setDomValue('pvLora2Str', 0.8);
+        setDomValue('pvLora2', n.data.lora2 || '');
+        setDomValue('pvLora2Str', n.data.lora2Str ?? 0.8);
         setDomValue('pvLoraMode', n.data.loraMode || 'auto');
+        if (telaState.video) {
+          telaState.video.lora2 = n.data.lora2 || '';
+          telaState.video.lora2Strength = Number(n.data.lora2Str) || 0.8;
+          telaState.video.dualPass = {
+            enabled: !!n.data.dualPassEnabled,
+            splitStep: Number(n.data.dualPassSplitStep) || 0,
+            sampler: n.data.dualPassSampler || 'euler',
+            sparkMode: n.data.dualPassSparkMode || 'off',
+            lora: n.data.dualPassLora || 'none',
+            loraStrength: Number(n.data.dualPassLoraStrength) || 0.8,
+            extraLoras: Array.isArray(n.data.dualPassExtraLoras) ? n.data.dualPassExtraLoras : []
+          };
+        }
         setDomValue('pvDwd', n.data.dwd || '');
         setDomValue('pvVaeEnc', n.data.vaeEnc || 'auto');
         setDomValue('pvVaeDec', n.data.vaeDec || 'int8');
@@ -3431,6 +4510,7 @@
       const isFormControl = !!e.target.closest('input,button,select,textarea');
       if (e.altKey && !isFormControl) {
         e.preventDefault();
+        pushHistory();
         const currentIds = selectedNodeIds();
         const sourceIds = currentIds.includes(id) && currentIds.length ? currentIds : [id];
         const copies = [];
@@ -3551,6 +4631,10 @@
       state.view.y = drag.oy + (e.clientY - drag.sy);
       applyView();
     } else if (drag.type === 'node' || drag.type === 'group') {
+      if (!drag.historyPushed && Math.abs(dx) + Math.abs(dy) > 2) {
+        pushHistory();
+        drag.historyPushed = true;
+      }
       drag.ids.forEach(id => {
         const n = getNode(id);
         const pos = drag.positions?.get(id);
@@ -3641,7 +4725,7 @@
     if (titleEl && titleEl.tagName !== 'INPUT') {
       const nodeEl = titleEl.closest('.tc-node');
       const n = nodeEl ? getNode(nodeEl.dataset.nodeId) : null;
-      if (n) { e.preventDefault(); startRenameTitle(nodeEl, n); return; }
+      if (n) { e.preventDefault(); e.stopPropagation(); startRenameTitle(nodeEl, n); return; }
     }
     if (e.target.closest('.tc-node,.tc-topbar,.tc-leftbar,.tc-zoombar,.tc-menu')) return;
     const p = screenToWorld(e.clientX, e.clientY);
@@ -3650,16 +4734,53 @@
     menu.dataset.y = p.y;
   }
 
+  let titlePointerTrack = { nodeId: '', time: 0 };
+  function onTitlePointerDownCapture(e) {
+    if (e.button !== 0) return;
+    const titleEl = e.target.closest?.('.tc-node-title');
+    if (!titleEl || titleEl.tagName === 'INPUT') return;
+    const nodeEl = titleEl.closest('.tc-node');
+    const nodeId = nodeEl?.dataset.nodeId || '';
+    const now = performance.now();
+    if (nodeId && titlePointerTrack.nodeId === nodeId && now - titlePointerTrack.time < 480) {
+      const n = getNode(nodeId);
+      if (n) {
+        e.preventDefault();
+        e.stopPropagation();
+        titlePointerTrack = { nodeId: '', time: 0 };
+        startRenameTitle(nodeEl, n);
+        return;
+      }
+    }
+    titlePointerTrack = { nodeId, time: now };
+  }
+
+  function onGroupNamePointerDownCapture(e) {
+    if (e.target.closest?.('.tc-group-name,.tc-group-label button')) e.stopPropagation();
+  }
+
   function onInput(e) {
     const nodeEl = e.target.closest('.tc-node');
     if (!nodeEl) return;
     const n = getNode(nodeEl.dataset.nodeId);
     if (!n) return;
+    if (lockBlocksControl(n, e.target)) {
+      e.preventDefault();
+      replaceNode(n.id);
+      toast('该参数由工作台预设锁定；可关闭顶部“防呆联动”后修改。', '');
+      return;
+    }
+    if ((e.target.tagName === 'TEXTAREA' || e.target.type === 'text' || e.target.type === 'number')
+      && !editHistoryPushed.has(e.target)) {
+      pushHistory();
+      editHistoryPushed.add(e.target);
+    }
     if (e.target.dataset.extraIdx !== undefined) {
+      const listKey = e.target.dataset.loraList || 'extraLoras';
+      if (!Array.isArray(n.data[listKey])) n.data[listKey] = [];
       const idx = Number(e.target.dataset.extraIdx);
       const field = e.target.dataset.extraField;
-      n.data.extraLoras = Array.isArray(n.data.extraLoras) ? n.data.extraLoras : [];
-      const row = n.data.extraLoras[idx];
+      const row = n.data[listKey][idx];
       if (row && field) {
         row[field] = e.target.type === 'number'
           ? (e.target.value === '' ? 0.8 : Number(e.target.value))
@@ -3697,6 +4818,13 @@
     if (!nodeEl) return;
     const n = getNode(nodeEl.dataset.nodeId);
     if (!n) return;
+    if (lockBlocksControl(n, e.target)) {
+      e.preventDefault();
+      replaceNode(n.id);
+      toast('该参数由工作台预设锁定；可关闭顶部“防呆联动”后修改。', '');
+      return;
+    }
+    pushHistory();
     if (e.target.dataset.refField) {
       const field = e.target.dataset.refField;
       const value = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
@@ -3711,6 +4839,14 @@
           edge.mods[field] = value;
         }
       }
+      saveState();
+      return;
+    }
+    if (e.target.dataset.field === 'dualPassEnabled') {
+      n.data.dualPassEnabled = !!e.target.checked;
+      n.data.ui = n.data.ui || {};
+      n.data.ui.openGroup = 'lora';
+      replaceNode(n.id);
       saveState();
       return;
     }
@@ -3782,21 +4918,28 @@
     const n = nodeEl ? getNode(nodeEl.dataset.nodeId) : null;
     const act = btn.dataset.act;
 
+    if (n && lockBlocksControl(n, btn)) {
+      toast('该操作会改动锁定的预设参数；可关闭顶部“防呆联动”后再操作。', '');
+      return;
+    }
+
     if (act === 'delete-node' && n) { deleteNode(n.id); return; }
     if (act === 'duplicate-node' && n) { duplicateNode(n.id); return; }
-    if (act === 'add-extra-lora' && n) {
-      n.data.extraLoras = Array.isArray(n.data.extraLoras) ? n.data.extraLoras : [];
-      n.data.extraLoras.push({ file: '', strength: 0.8, mode: 'auto' });
+    if (act === 'add-lora-row' && n) {
+      const listKey = btn.dataset.list || 'extraLoras';
+      if (!Array.isArray(n.data[listKey])) n.data[listKey] = [];
+      n.data[listKey].push({ file: '', strength: 0.8, mode: 'auto' });
       n.data.ui = n.data.ui || {};
       n.data.ui.openGroup = 'lora';
       replaceNode(n.id);
       saveState();
       return;
     }
-    if (act === 'remove-extra-lora' && n) {
+    if (act === 'remove-lora-row' && n) {
+      const listKey = btn.dataset.list || 'extraLoras';
       const idx = Number(btn.dataset.idx);
-      if (Number.isInteger(idx) && Array.isArray(n.data.extraLoras)) {
-        n.data.extraLoras.splice(idx, 1);
+      if (Number.isInteger(idx) && Array.isArray(n.data[listKey])) {
+        n.data[listKey].splice(idx, 1);
         replaceNode(n.id);
         saveState();
       }
@@ -3868,7 +5011,27 @@
       }
       return;
     }
-    if (act === 'open-mask-editor' && n) { openMaskEditor(n); return; }
+    if (act === 'open-mask-editor' && n) { chooseEditImageThenEdit(n); return; }
+    if (act === 'select-edit-image' && n) {
+      const id = btn.dataset.id;
+      setActiveEditImage(n, id);
+      replaceNode(n.id);
+      saveState();
+      return;
+    }
+    if (act === 'remove-edit-image' && n) {
+      const id = btn.dataset.id;
+      n.data.editImages = (n.data.editImages || []).filter(x => x.id !== id);
+      if (n.data.activeEditImageId === id || !n.data.editImages.length) {
+        const next = n.data.editImages[0] || null;
+        n.data.activeEditImageId = next?.id || '';
+        n.data.canvas = next?.image || null;
+        n.data.mask = next?.mask || null;
+      }
+      replaceNode(n.id);
+      saveState();
+      return;
+    }
     if (act === 'remove-direct-ref' && n) {
       const idx = Number(btn.dataset.idx);
       if (Number.isInteger(idx)) {
@@ -3908,12 +5071,24 @@
 
   function onKeyDown(e) {
     if (!canvas?.classList.contains('open')) return;
+    const configModal = $('#tcConfigModal', canvas);
+    if (e.key === 'Escape' && configModal && !configModal.hidden) {
+      e.preventDefault();
+      cancelConfigCenter();
+      return;
+    }
     if (e.key === 'Escape') {
       fileDragDepth = 0;
       stage?.classList.remove('file-drag');
     }
     const tag = (document.activeElement?.tagName || '').toLowerCase();
-    if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+    const isEditable = tag === 'input' || tag === 'textarea' || tag === 'select';
+    if ((e.ctrlKey || e.metaKey) && (e.key || '').toLowerCase() === 'z' && !e.shiftKey && !isEditable) {
+      e.preventDefault();
+      undoCanvas();
+      return;
+    }
+    if (isEditable) return;
     if (e.key === 'Delete' || e.key === 'Backspace') {
       if (state.selectedEdgeId) deleteEdge(state.selectedEdgeId);
       else {
@@ -3949,6 +5124,7 @@
     reader.onload = () => {
       try {
         const data = JSON.parse(reader.result);
+        pushHistory();
         state.project = data.project || '导入的画布';
         state.nodes = data.nodes || [];
         state.edges = data.edges || [];
@@ -3965,6 +5141,27 @@
             n.data.mp = `${n.data.mp}mp`;
           }
           if (n.data.groupId && !state.groups.some(g => g.id === n.data.groupId)) n.data.groupId = '';
+          if (n.type === 'image') {
+            if (!Array.isArray(n.data.editImages)) n.data.editImages = [];
+            if (!n.data.editImages.length && n.data.canvas) {
+              n.data.editImages = [{
+                id: `edit_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                image: n.data.canvas,
+                mask: n.data.mask || null
+              }];
+            }
+            if (!n.data.activeEditImageId && n.data.editImages[0]) n.data.activeEditImageId = n.data.editImages[0].id;
+            const activeEdit = n.data.editImages.find(x => x.id === n.data.activeEditImageId) || n.data.editImages[0];
+            if (activeEdit) {
+              n.data.activeEditImageId = activeEdit.id;
+              n.data.canvas = activeEdit.image || n.data.canvas || null;
+              n.data.mask = activeEdit.mask || null;
+            }
+          }
+          if (n.type === 'video') {
+            if (!Array.isArray(n.data.extraLoras)) n.data.extraLoras = [];
+            if (!Array.isArray(n.data.dualPassExtraLoras)) n.data.dualPassExtraLoras = [];
+          }
         });
         renderAll();
         saveState();
@@ -4278,6 +5475,12 @@
       <div class="tc-topbar">
         <div class="tc-logo"><span class="tc-mark">∞</span><span>Tela 无限画布</span></div>
         <span class="tc-beta-banner" title="实验性测试功能">实验性测试功能 (Beta) · 数据仅存本地，生产任务请以主工作台为准</span>
+        <div class="tc-mode-switch" role="tablist" aria-label="画布模式">
+          <button type="button" class="tc-mode-btn" data-canvas-mode="free">自由画布</button>
+          <button type="button" class="tc-mode-btn" data-canvas-mode="config">配置中心</button>
+        </div>
+        <label class="tc-foolproof" id="tcFoolproofWrap" hidden><input type="checkbox" id="tcFoolproof" checked /> 防呆联动</label>
+        <button class="tc-btn primary" id="tcConfigOpen" hidden>＋ 从配置中心建节点</button>
         <span class="tc-credit" title="版权署名">Tela无限画布由抖音@筑梦空间 开发，禁止商用或倒卖！</span>
         <div class="tc-top-actions">
           <button class="tc-btn" id="tcFit">适应画布</button>
@@ -4339,11 +5542,12 @@
       </div>
       <div class="tc-selection-bar" id="tcSelectionBar">
         <span>已选 <b data-selection-count>0</b> 个节点</span>
-        <button type="button" class="tc-btn primary" id="tcCreateGroup">创建分组</button>
+        <button type="button" class="tc-btn primary" id="tcAlignGroup">对齐节点并建组</button>
+        <button type="button" class="tc-btn" id="tcCreateGroup">仅建分组</button>
         <button type="button" class="tc-btn danger" id="tcDeleteSelected">删除</button>
         <button type="button" class="tc-btn" id="tcClearSelection">取消选择</button>
       </div>
-      <div class="tc-hint">左键空白拖框多选 · 中键空白拖动平移 · Ctrl/单击加选 · 双击节点标题重命名 · 素材节点按住左键或中键拖动 · Alt+拖动节点复制 · 拖动右侧圆点连线 · 滚轮缩放 · Delete 删除</div>
+      <div class="tc-hint">左键空白拖框多选 · 中键空白拖动平移 · Ctrl/单击加选 · 双击节点标题重命名 · 素材节点按住左键或中键拖动 · Alt+拖动节点复制 · 拖动右侧圆点连线 · 滚轮缩放 · Ctrl+Z 撤销 · Delete 删除</div>
       <div class="tc-watermark">Tela无限画布由抖音@筑梦空间 开发，禁止商用或倒卖！</div>
       <div class="tc-update-mask" id="tcUpdateModal" hidden>
         <div class="tc-update-dialog" role="dialog" aria-modal="true" aria-label="画布补丁更新">
@@ -4382,6 +5586,28 @@
               <div class="sub tc-update-safe">安装前会校验 SHA-256 与文件路径白名单，自动备份当前画布文件；失败或异常时可从备份回滚。</div>
             </div>
           </div>
+        </div>
+      </div>
+      <div class="tc-config-mask" id="tcConfigModal" hidden>
+        <div class="tc-config-dialog" role="dialog" aria-modal="true" aria-label="画布配置中心">
+          <div class="tc-config-head">
+            <div><b>配置中心</b><span class="sub">名称、参数、LoRA、双采与二采方案同步自 Tela Studio 工作台</span></div>
+            <button type="button" class="tc-btn" id="tcConfigClose" title="关闭">×</button>
+          </div>
+          <div class="tc-config-tools">
+            <input class="tc-input" id="tcConfigSearch" placeholder="搜索预设名称、用途或 LoRA…" />
+            <button type="button" class="tc-btn tc-config-import-btn" id="tcConfigImport">导入 JSON</button>
+            <input type="file" id="tcConfigImportFile" accept="application/json,.json" hidden />
+            <div class="tc-config-tabs" id="tcConfigTabs">
+              <button type="button" class="active" data-config-filter="all">全部</button>
+              <button type="button" data-config-filter="video">视频</button>
+              <button type="button" data-config-filter="image">生图</button>
+              <button type="button" data-config-filter="swap">换人</button>
+            </div>
+          </div>
+          <div class="tc-config-tip">选择预设后会自动建立提示词、素材/首尾帧/音频和生成节点并连线；防呆开启时仅可调整比例、MP、时长、数量、种子、种子模式，以及素材、提示词和输入连线，其余参数保持锁定。</div>
+          <div class="tc-config-grid" id="tcConfigGrid"></div>
+          <div class="tc-config-empty" id="tcConfigEmpty" hidden>没有匹配的工作台预设。</div>
         </div>
       </div>
       <div class="tc-menu" id="tcMenu">
@@ -4444,7 +5670,8 @@
       const ids = selectedNodeIds();
       if (ids.length && confirm(`确定删除选中的 ${ids.length} 个节点？相关连线也会一并移除。`)) deleteNodes(ids);
     });
-    $('#tcCreateGroup', canvas).addEventListener('click', createGroupFromSelection);
+    $('#tcCreateGroup', canvas).addEventListener('click', () => createGroupFromSelection());
+    $('#tcAlignGroup', canvas).addEventListener('click', alignAndGroupSelection);
     $('#tcClearSelection', canvas).addEventListener('click', () => selectNodes([], null));
     document.querySelector('[data-toggle="assets"]', canvas)?.addEventListener('click', () => toggleAssetPanel());
     $('#tcAssetClose', canvas).addEventListener('click', () => toggleAssetPanel(false));
@@ -4496,8 +5723,45 @@
     $('#tcImportFile', canvas).addEventListener('change', e => e.target.files[0] && importCanvas(e.target.files[0]));
     $('#tcClear', canvas).addEventListener('click', () => {
       if (!confirm('确定清空当前画布？建议先导出 JSON 备份。')) return;
+      pushHistory();
       state.nodes = []; state.edges = []; state.groups = []; state.selectedId = null; state.selectedIds = []; state.selectedEdgeId = null;
       renderAll(); saveState();
+    });
+    $$('[data-canvas-mode]', canvas).forEach(btn => btn.addEventListener('click', () => setCanvasMode(btn.dataset.canvasMode)));
+    $('#tcFoolproof', canvas)?.addEventListener('change', e => setFoolproof(e.target.checked));
+    $('#tcConfigOpen', canvas)?.addEventListener('click', () => void openConfigCenter('config'));
+    $('#tcConfigClose', canvas)?.addEventListener('click', cancelConfigCenter);
+    $('#tcConfigModal', canvas)?.addEventListener('click', e => { if (e.target === $('#tcConfigModal', canvas)) cancelConfigCenter(); });
+    $('#tcConfigImport', canvas)?.addEventListener('click', () => $('#tcConfigImportFile', canvas)?.click());
+    $('#tcConfigImportFile', canvas)?.addEventListener('change', e => {
+      const f = e.target.files?.[0];
+      if (f) void importConfigJsonFile(f);
+      e.target.value = '';
+    });
+    $('#tcConfigSearch', canvas)?.addEventListener('input', renderConfigCenter);
+    $$('[data-config-filter]', canvas).forEach(btn => btn.addEventListener('click', () => {
+      configTaskFilter = btn.dataset.configFilter || 'all';
+      $$('[data-config-filter]', canvas).forEach(x => x.classList.toggle('active', x === btn));
+      renderConfigCenter();
+    }));
+    $('#tcConfigGrid', canvas)?.addEventListener('click', e => {
+      const modelBtn = e.target.closest('[data-config-models]');
+      if (modelBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        openTelaModelManager();
+        return;
+      }
+      const card = e.target.closest('[data-config-use]');
+      if (card) void createPresetGraph(card.dataset.configUse);
+    });
+    $('#tcConfigGrid', canvas)?.addEventListener('keydown', e => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      const card = e.target.closest?.('[data-config-use]');
+      if (card && e.target === card) {
+        e.preventDefault();
+        void createPresetGraph(card.dataset.configUse);
+      }
     });
     $('#tcUpdateCheck', canvas).addEventListener('click', openPatchUpdateModal);
     $('#tcUpdateClose', canvas).addEventListener('click', closePatchUpdateModal);
@@ -4516,7 +5780,9 @@
     }));
     $$('[data-menu-add]', canvas).forEach(b => b.addEventListener('click', () => addFromMenu(b.dataset.menuAdd)));
 
+    stage.addEventListener('pointerdown', onTitlePointerDownCapture, true);
     stage.addEventListener('pointerdown', onPointerDown);
+    world.addEventListener('pointerdown', onGroupNamePointerDownCapture, true);
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
     window.addEventListener('pointercancel', onPointerUp);
@@ -4615,6 +5881,12 @@
       if (handlePromptMentionKeydown(e)) e.stopPropagation();
     });
     window.addEventListener('keydown', onKeyDown);
+    canvas.addEventListener('focusin', e => {
+      if (e.target.matches?.('input,textarea,select')) editHistoryPushed.delete(e.target);
+    });
+    canvas.addEventListener('focusout', e => {
+      if (e.target.matches?.('input,textarea,select')) editHistoryPushed.delete(e.target);
+    });
     canvas.addEventListener('click', e => { if (!e.target.closest('.tc-menu,.tc-tool')) hideMenu(); });
   }
 
@@ -4673,16 +5945,24 @@
   function openCanvas() {
     if (!canvas) buildDom();
     loadState();
+    undoStack = [];
+    historyBatchDepth = 0;
+    historyBatchSnapshot = '';
+    historyEnabled = true;
     canvas.classList.add('open');
+    applyCanvasModeUi();
     applyView();
     renderAll();
-    requestAnimationFrame(() => { applyView(); fitView(); });
+    requestAnimationFrame(() => { applyCanvasModeUi(); applyView(); fitView(); });
     document.getElementById('btnOpenCanvas')?.classList.add('active');
     void resumeRunningNodes();
     void checkPatchUpdate({ silent: true });
   }
 
   function closeCanvas() {
+    historyEnabled = false;
+    historyBatchDepth = 0;
+    historyBatchSnapshot = '';
     canvas?.classList.remove('open');
     document.getElementById('btnOpenCanvas')?.classList.remove('active');
     saveState();

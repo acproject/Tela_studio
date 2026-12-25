@@ -110,6 +110,11 @@ class AutoShutdownController:
         self._last_error: str = ""
         self._last_failed_title: str = ""
         self._command_error: str = ""
+        self._schedule_error: str = ""
+        self._cancel_error: str = ""
+        self._cancel_failed: bool = False
+        self._last_op_ok: bool = True
+        self._last_op_error: str = ""
 
         # Active queue-cycle accumulators (reset when the queue drains).
         self._cycle_done: int = 0
@@ -235,6 +240,9 @@ class AutoShutdownController:
         self._last_error = ""
         self._last_failed_title = ""
         self._command_error = ""
+        self._schedule_error = ""
+        self._cancel_error = ""
+        self._cancel_failed = False
 
     def _reset_cycle_locked(self) -> None:
         self._cycle_done = 0
@@ -265,6 +273,12 @@ class AutoShutdownController:
             "last_error": self._last_error,
             "last_failed_title": self._last_failed_title,
             "command_error": self._command_error,
+            "schedule_error": self._schedule_error,
+            "cancel_error": self._cancel_error,
+            "cancel_failed": self._cancel_failed,
+            "cancel_ok": not self._cancel_failed,
+            "op_ok": self._last_op_ok,
+            "op_error": self._last_op_error,
             "os_supported": self.os_supported,
         }
 
@@ -281,6 +295,9 @@ class AutoShutdownController:
         """Arms or updates auto-shutdown toggle and delay; cancels countdown if disarmed."""
         need_cancel_os = False
         need_reschedule_delay: int | None = None
+        log_msg = ""
+        op_ok = True
+        op_error = ""
         with self._lock:
             if delay_sec is not None:
                 self._delay_sec = normalize_auto_shutdown_delay(delay_sec, default=self._delay_sec)
@@ -294,23 +311,61 @@ class AutoShutdownController:
                 self._enabled = new_enabled
 
             if need_cancel_os:
-                self._cancel_os_shutdown()
-                self._clear_scheduled_locked()
-            elif need_reschedule_delay is not None:
-                self._cancel_os_shutdown()
-                ok, err = self._schedule_os_shutdown(need_reschedule_delay)
+                ok, err = self._cancel_os_shutdown()
                 if ok:
-                    self._shutdown_at_epoch = float(self._now_fn()) + float(need_reschedule_delay)
-                    self._command_error = ""
+                    self._clear_scheduled_locked()
+                    log_msg = "⏹ 已关闭自动关机开关，正在倒计时的定时关机已取消。"
                 else:
-                    self._countdown_active = False
-                    self._shutdown_at_epoch = None
-                    self._command_error = err
+                    detail = err or "系统拒绝撤销关机计划"
+                    self._cancel_failed = True
+                    self._cancel_error = detail
+                    self._command_error = detail
+                    op_ok = False
+                    op_error = detail
+                    log_msg = (
+                        f"⚠️ 已关闭未来自动关机，但撤销当前系统关机计划失败"
+                        f"（系统仍可能按原计划关机，请重试取消或手动执行 shutdown /a）：{detail}"
+                    )
+            elif need_reschedule_delay is not None:
+                cancel_ok, cancel_err = self._cancel_os_shutdown()
+                if not cancel_ok:
+                    detail = cancel_err or "撤销旧关机计划失败"
+                    self._cancel_failed = True
+                    self._cancel_error = detail
+                    self._command_error = detail
+                    op_ok = False
+                    op_error = detail
+                    log_msg = f"⚠️ 撤销旧系统关机计划失败，已保留原倒计时状态：{detail}"
+                else:
+                    ok, err = self._schedule_os_shutdown(need_reschedule_delay)
+                    if ok:
+                        self._shutdown_at_epoch = float(self._now_fn()) + float(need_reschedule_delay)
+                        self._command_error = ""
+                        self._schedule_error = ""
+                        self._cancel_error = ""
+                        self._cancel_failed = False
+                    else:
+                        self._countdown_active = False
+                        self._shutdown_at_epoch = None
+                        self._cancel_failed = False
+                        self._cancel_error = ""
+                        self._schedule_error = err
+                        self._command_error = err
+                        op_ok = False
+                        op_error = err
+                        log_msg = f"⚠️ 重新计划定时关机失败：{err}"
+            else:
+                if not self._countdown_active:
+                    self._cancel_failed = False
+                    self._cancel_error = ""
+                    self._command_error = ""
 
+            self._last_op_ok = op_ok
+            self._last_op_error = op_error
             snap = self._snapshot_locked()
 
-        if need_cancel_os:
-            self._log("⏹ 已关闭自动关机开关，正在倒计时的定时关机已取消。")
+        if log_msg:
+            self._log(log_msg)
         self._notify(snap)
         return snap
 
@@ -318,23 +373,50 @@ class AutoShutdownController:
 
     def cancel(self, *, disable: bool = True, reason: str = "user") -> dict[str, Any]:
         """Aborts any pending OS shutdown countdown (`shutdown /a`) and optionally disarms."""
+        log_msg = ""
+        op_ok = True
+        op_error = ""
         with self._lock:
             was_active = self._countdown_active
             if disable:
                 self._enabled = False
             ok, err = self._cancel_os_shutdown()
-            self._clear_scheduled_locked()
-            if not ok and was_active:
-                self._command_error = err
+            if ok:
+                self._clear_scheduled_locked()
+                if was_active:
+                    if reason == "new_task":
+                        log_msg = "⏹ 检测到新任务加入队列，已自动取消定时关机。"
+                    elif disable:
+                        log_msg = "⏹ 已取消定时关机并关闭自动关机开关。"
+                    else:
+                        log_msg = "⏹ 已取消本次定时关机。"
+            else:
+                detail = err or "系统拒绝撤销关机计划"
+                op_ok = False
+                op_error = detail
+                self._cancel_error = detail
+                if was_active:
+                    self._cancel_failed = True
+                    self._command_error = detail
+                    if reason == "new_task":
+                        log_msg = (
+                            f"⚠️ 新任务已加入队列，但自动撤销当前系统关机计划失败"
+                            f"（系统仍可能关机导致新任务中断，请立即点击重试取消或手动执行 shutdown /a）：{detail}"
+                        )
+                    else:
+                        log_msg = (
+                            f"⚠️ 撤销系统定时关机失败"
+                            f"（当前关机计划可能仍然有效，请点击重试或手动执行 shutdown /a）：{detail}"
+                        )
+                else:
+                    self._command_error = detail
+                    log_msg = f"⚠️ 撤销系统定时关机失败：{detail}"
+            self._last_op_ok = op_ok
+            self._last_op_error = op_error
             snap = self._snapshot_locked()
 
-        if was_active:
-            if reason == "new_task":
-                self._log("⏹ 检测到新任务加入队列，已自动取消定时关机。")
-            elif disable:
-                self._log("⏹ 已取消定时关机并关闭自动关机开关。")
-            else:
-                self._log("⏹ 已取消本次定时关机。")
+        if log_msg:
+            self._log(log_msg)
         self._notify(snap)
         return snap
 
@@ -411,6 +493,9 @@ class AutoShutdownController:
                     self._countdown_active = True
                     self._shutdown_at_epoch = float(self._now_fn()) + float(delay)
                     self._command_error = ""
+                    self._schedule_error = ""
+                    self._cancel_error = ""
+                    self._cancel_failed = False
                     if failed_cnt > 0:
                         log_msg = f"⚠️ 队列任务已结束（含 {failed_cnt} 项失败），已计划在 {delay} 秒后自动关机，可随时点击取消。"
                     else:
@@ -418,6 +503,8 @@ class AutoShutdownController:
                 else:
                     self._countdown_active = False
                     self._shutdown_at_epoch = None
+                    self._cancel_failed = False
+                    self._schedule_error = cmd_err
                     self._command_error = cmd_err
                     log_msg = f"⚠️ 定时关机命令执行失败：{cmd_err}"
                 snap_to_notify = self._snapshot_locked()

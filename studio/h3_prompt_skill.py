@@ -130,6 +130,14 @@ def resolve_h3_skill_route(
         )
 
     if m in ("video_standard", "video_base"):
+        if imgs >= 2:
+            return H3SkillRoute(
+                skill_id=SKILL_ID,
+                h3_input_mode="Ref2VA",
+                h3_guide=REF_GUIDE,
+                expected_sections=REF_SECTIONS,
+                requires_alignment_line=False,
+            )
         if imgs >= 1 or has_ref_image:
             return H3SkillRoute(
                 skill_id=SKILL_ID,

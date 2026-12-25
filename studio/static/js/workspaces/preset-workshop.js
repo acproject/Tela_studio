@@ -8,10 +8,8 @@ import { state, store, VIDEO_SIZES, IMAGE_SIZES, PIKA_6STEP_KNOTS } from '../cor
 import { esc, numOr, toast, registerActions, invokeAction, syncLayoutStickyOffsets } from '../core/binding-actions.js';
 import { callApiJson } from '../core/api-stream.js';
 import { openModelsHighlight } from '../modals/system-modals.js';
-import { setMode, setTask, syncLatentUpscale, syncChainedUpscale, syncControlField, renderExtraLoras, refreshCompatibilitySelects, syncSparkReblockReuse } from '../components/shared-panels.js';
-import { setImgSubmode, syncImgField } from './image-upscale.js';
-import { setSwapEngine, setVidSubmode, syncSwapField, syncVidField, onVidDurPreset, drawSig, syncBeginnerRecipeSelect, updateBeginnerSyncBanner } from './video-swap.js';
-import { applyRecipe, renderRecipePills, schedulePreview } from './preflight-queue.js';
+import { renderRecipePills } from './preflight-queue.js';
+import { REFRAME_SCENE_CARDS, checkReframeMissing, collectReframeRequiredModels } from './video-reframe.js';
 
 const _PW_DEFAULT_RECIPE_KEY = 'tela.ui.default_workshop_recipe';
 const _PW_CZX15_KNOTS = '1,0.99,0.975,0.95,0.915,0.87,0.81,0.735,0.645,0.545,0.435,0.325,0.22,0.13,0.055,0';
@@ -22,6 +20,7 @@ function _pwMakeSlots(ov = {}) {
     sampling: { preset: 'pika6', sampler: 'lcm', steps: 0, cfg: 1.0, shift: '', knots: PIKA_6STEP_KNOTS, dwd_adapter: '', spark_mode: 'on', spark_tau: null, spark_warmup: null, spark_min_rows: null, spark_reblock_reuse: 'on', ref_cache: 'off', step_cache: 'off', spectral: 'off', window_mode: 'auto', allow_variants: [], ...(ov.sampling || {}) },
     loras: { primary: 'auto_pika', primary_strength: 1.0, secondary: '', secondary_strength: 0.8, extra: [], ...(ov.loras || {}) },
     upscale: { latent: 'off', latent_enabled: true, latent_mode: 'split', latent_scale: 2.0, latent_denoise: 0.45, pixel: 'off', pixel_enabled: true, pixel_scale: 2.0, pixel_detail: 1.0, pixel_color_fix: 'lab', pixel_tile: 0, ...(ov.upscale || {}) },
+    dual_pass: { enabled: false, split_step: 0, pass2_sampler: 'euler', pass2_spark_mode: 'off', pass2_lora: 'none', pass2_lora_strength: 1.0, pass2_extra_loras: [], ...(ov.dual_pass || {}) },
     hardware: { vram_policy: 'auto', refiner_residency: 'auto', video_codec: 'auto', audio_mode: 'generate', metadata_mode: 'embed', preload_codecs: 'auto', ...(ov.hardware || {}) },
     bonus: { controlnet: 'off', refmod: false, inpaint: false, ...(ov.bonus || {}) },
   };
@@ -41,7 +40,7 @@ const _PW_CAT_GROUPS = {
     { id: 'cinema', label: '🎬 高清电影模式', hint: 'CZX 15 步招牌电影渐进流，二采 / 超分插件可选' },
     { id: 'mainstream', label: '★ 常用主力', hint: 'Pika 与 LightX2V 双主力，支持切换步数模型与挂插件' },
     { id: 'fast', label: '⚡ 快速抽卡验证', hint: 'AnyFlow / pi-H3 / 8G–12G 小显存稳跑，小显卡也可用' },
-    { id: 'modes', label: '🎞️ 专场模式', hint: '多图人物锁脸（Ref2VA）与视频无缝续拍（Extend）' },
+    { id: 'modes', label: '🎞️ 专场模式', hint: '多图锁脸、视频续拍与 ReFrame 扩画幅/涂抹救片' },
   ],
   swap: [
     { id: 'viggle_blend', label: '⚡ Viggle 换人', hint: '首帧融图锁第 0 帧最稳，或自由动作换人' },
@@ -82,6 +81,7 @@ const _PW_SCENE_CARDS = [
   { id: 'scene_lowvram', recipeId: '', targetTask: 'video', category: 'fast', icon: '🛡️', title: '8G–12G 小显存稳跑流', desc: '自动开启低显存流式加载、内存卸载与分块保护，小卡也能安心出片。', chips: ['防爆保护', '小显存'], recommendedVram: 8, tiers: ['low_8_12g', 'unknown'], slots: _pwMakeSlots({ base: { submode: 'standard', mp: '0.5' }, sampling: { ..._pwSmpOv('pika6'), allow_variants: [] }, loras: { primary: 'auto_pika' }, upscale: { latent: 'off', pixel: 'off', pixel_tile: 512 }, hardware: { vram_policy: 'low_vram', refiner_residency: 'host', metadata_mode: 'sidecar', preload_codecs: 'off' } }) },
   { id: 'scene_multiref', recipeId: '', targetTask: 'video', category: 'modes', icon: '👤', title: '多图人物锁脸（Ref2VA）', desc: '必须上传至少 1 张人物参考图，自动锁定 Ref2VA 底座保一致。', chips: ['锁 Ref2VA', '必传参考图'], recommendedVram: 16, tiers: [], variants: ['pika6', 'lightx2v8', 'anyflow6'], slots: _pwMakeSlots({ base: { submode: 'multiref', prefer_role: 'ref2va' }, sampling: { ..._pwSmpOv('pika6'), allow_variants: ['pika6', 'lightx2v8', 'anyflow6'] }, loras: { primary: 'auto_pika' }, upscale: { latent: '3d_conv_v1', latent_enabled: false, pixel: 'relayvsr', pixel_enabled: false } }) },
   { id: 'scene_extend', recipeId: '', targetTask: 'video', category: 'modes', icon: '🎞️', title: '视频无缝续拍（Extend）', desc: '接着已有视频的动作惯性与声音继续往下拍，画幅自动跟随原视频。', chips: ['无缝续拍', '自动画幅'], recommendedVram: 12, tiers: [], variants: ['pika6', 'lightx2v8'], slots: _pwMakeSlots({ base: { submode: 'extend', prefer_role: 'fl2va', aspect: 'auto', mp: '0.98', seconds: 5 }, sampling: { ..._pwSmpOv('pika6'), allow_variants: ['pika6', 'lightx2v8'] }, loras: { primary: 'auto_pika' }, upscale: { latent: 'off', pixel: 'relayvsr', pixel_enabled: false } }) },
+  ...REFRAME_SCENE_CARDS,
 ];
 
 const _PW_EXTRA_TASK_CARDS = {
@@ -98,7 +98,7 @@ const _PW_EXTRA_TASK_CARDS = {
   ],
 };
 
-const _pwState = {
+export const _pwState = {
   open: false, view: 'list', listFilter: 'video', listSubFilter: 'all', editorMode: 'new', newTaskPicked: true, editorTitle: '',
   returnMode: 'beginner', selectedSlot: 'base', bonusOpen: false,
   advOpen: { base: false, sampling: false, loras: false, upscale: false, hardware: false },
@@ -111,9 +111,31 @@ function _pwClone(obj) { return JSON.parse(JSON.stringify(obj || {})); }
 function _pwGetI18n() { return typeof I18n !== 'undefined' ? I18n : globalThis.I18n; }
 function _pwGetStorage(k) { try { return typeof localStorage !== 'undefined' ? localStorage.getItem(k) : null; } catch { return null; } }
 function _pwSetStorage(k, v) { try { if (typeof localStorage !== 'undefined') { v ? localStorage.setItem(k, v) : localStorage.removeItem(k); } } catch {} }
-function _pwGetStatus() { return store.appStatus || globalThis.appStatus || null; }
-function _pwGetRecipes() { return store.recipes || globalThis.recipes || []; }
+export function _pwGetStatus() { return store.appStatus || globalThis.appStatus || null; }
+export function _pwGetRecipes() { return store.recipes || globalThis.recipes || []; }
 function _pwOpts(pairs, cur) { return pairs.map(([v, l]) => `<option value="${esc(v)}"${String(cur) === String(v) ? ' selected' : ''}>${esc(l)}</option>`).join(''); }
+function _pwBasename(v) { return String(v || '').trim().replace(/\\/g, '/').split('/').pop().toLowerCase(); }
+export function _pwLoraMatch(savedVal, availFilename) {
+  const s = String(savedVal || '').trim().toLowerCase();
+  const a = String(availFilename || '').trim().toLowerCase();
+  if (!s || !a) return false;
+  return s === a || _pwBasename(s) === _pwBasename(a);
+}
+function _pwRenderLoraOptions(loras, savedVal, prefixChoices = [], showSize = false) {
+  const raw = String(savedVal || '');
+  let matched = prefixChoices.some(([v]) => String(v) === raw);
+  let html = _pwOpts(prefixChoices, raw);
+  html += loras.map(l => {
+    const isSel = !matched && _pwLoraMatch(raw, l.filename);
+    if (isSel) matched = true;
+    const lbl = showSize && l.size_gb != null ? `${l.filename} (${l.size_gb}G)` : l.filename;
+    return `<option value="${esc(l.filename)}"${isSel ? ' selected' : ''} data-i18n-skip>${esc(lbl)}</option>`;
+  }).join('');
+  if (raw && !matched) {
+    html += `<option value="${esc(raw)}" selected data-i18n-skip>${esc(raw)} (未安装)</option>`;
+  }
+  return html;
+}
 function _pwField(lbl, inner) { return `<div class="pw-knob-field"><label>${lbl}</label>${inner}</div>`; }
 
 export function pwPluginInfo(slotsObj) {
@@ -148,7 +170,7 @@ export function pwApplyVariantToPreset(presetObj, variantId) {
   return { ...presetObj, slots: compiled.slots, params: compiled.params, required_models: compiled.required_models };
 }
 
-function _pwResolveCardSlots(item) {
+export function _pwResolveCardSlots(item) {
   const sl = _pwMakeSlots(_pwClone(item.slots || {}));
   const ov = _pwState.cardOverrides[item.id];
   if (!ov) return sl;
@@ -201,14 +223,23 @@ function _pwCheckSlotMissing(slotKey, customSlots = null) {
     return { pkgId: 'adapter_pih3_4step_dwd', label: '缺少 pi-H3 DWD 权重 · 点此去模型管家补齐' };
   }
   if (slotKey === 'loras') {
+    const rfMiss = checkReframeMissing(s, m); if (rfMiss) return rfMiss;
     const loras = m.available_loras || [];
     const p = s.loras.primary || 'none';
     const wantRef = pi.isRefLocked || s.base.prefer_role === 'ref2va';
     if (p === 'auto_lightx2v' && !loras.some(l => l.filename.toLowerCase().includes('fl2v_turbo_8step') || l.filename.toLowerCase().includes('ref2v_turbo_8step'))) return { pkgId: 'lora_lightx2v_fl2va_8step', label: '未下载 LightX2V 8步 LoRA · 去补齐' };
     if (p === 'auto_lightx2v_4step' && !loras.some(l => l.filename.toLowerCase().includes('4step') && (l.filename.toLowerCase().includes('lightx2v') || l.filename.toLowerCase().includes('turbo')))) return { pkgId: 'lora_lightx2v_fl2va_8step', label: '未下载 LightX2V 4步 LoRA · 去补齐' };
     if (p === 'auto_anyflow2' && !loras.some(l => l.filename.toLowerCase().includes('anyflow'))) return { pkgId: wantRef ? 'lora_anyflow2_ref2va_4step' : 'lora_anyflow2_t2va_4step', label: '未下载 AnyFlow2 LoRA · 去补齐' };
+    if ((p === 'auto_dmad_8step' || p === 'auto_dmad_4step') && !loras.some(l => l.filename.toLowerCase().includes('dmad'))) return { pkgId: '', label: '未检测到 DMAD 蒸馏 LoRA' };
     if (p === 'auto_pika_8step' && !loras.some(l => l.filename.toLowerCase().includes('pika') && l.filename.toLowerCase().includes('8step'))) return { pkgId: wantRef ? 'lora_pika_ref2va_6step' : 'lora_pika_fl2va_6step', label: '未下载 Pika 8步 HD LoRA · 去补齐' };
     if (p === 'auto_pika' && !loras.some(l => l.filename.toLowerCase().includes('pika'))) return { pkgId: wantRef ? 'lora_pika_ref2va_6step' : 'lora_pika_fl2va_6step', label: '未下载 Pika 6步 LoRA · 去补齐' };
+    if (s.dual_pass?.enabled) {
+      const p2 = s.dual_pass.pass2_lora || 'none';
+      if (p2 === 'auto_dmad_4step' && !loras.some(l => l.filename.toLowerCase().includes('dmad') && l.filename.toLowerCase().includes('4step'))) return { pkgId: '', label: '未检测到二采 DMAD 4步 LoRA' };
+      if (p2 === 'auto_dmad_8step' && !loras.some(l => l.filename.toLowerCase().includes('dmad') && l.filename.toLowerCase().includes('8step'))) return { pkgId: '', label: '未检测到二采 DMAD 8步 LoRA' };
+      if (p2 === 'auto_pika' && !loras.some(l => l.filename.toLowerCase().includes('pika'))) return { pkgId: wantRef ? 'lora_pika_ref2va_6step' : 'lora_pika_fl2va_6step', label: '未下载二采 Pika LoRA · 去补齐' };
+      if (p2 === 'auto_pika_8step' && !loras.some(l => l.filename.toLowerCase().includes('pika') && l.filename.toLowerCase().includes('8step'))) return { pkgId: wantRef ? 'lora_pika_ref2va_6step' : 'lora_pika_fl2va_6step', label: '未下载二采 Pika 8步 LoRA · 去补齐' };
+    }
   }
   if (slotKey === 'upscale') {
     const lus = m.available_latent_upscalers || [];
@@ -232,12 +263,18 @@ function _pwCollectRequiredModels(slotsObj) {
   if (s.loras.primary && s.loras.primary !== 'none') push(loraMap[s.loras.primary] || s.loras.primary);
   if (s.loras.secondary) push(s.loras.secondary);
   (s.loras.extra || []).forEach(x => { if (x && x.file) push(x.file); });
+  if (s.dual_pass?.enabled) {
+    const dpP2 = s.dual_pass.pass2_lora || 'none';
+    if (dpP2 && dpP2 !== 'none' && !dpP2.startsWith('auto_dmad')) push(loraMap[dpP2] || dpP2);
+    (s.dual_pass.pass2_extra_loras || []).forEach(x => { if (x && x.file) push(x.file); });
+  }
   if (pi.latentActive && pi.latentModel === '3d_conv_v1') push('latent_upscaler_3d_conv');
   if (pi.latentActive && pi.latentModel === 'lms_v01') push('latent_upscaler_lms_v01');
   if (pi.latentActive && pi.latentModel === 'taomate_refvsr') push('latent_upscaler_taomate_refvsr');
   const pxPkg = pi.pixelActive ? { relayvsr: 'relayvsr_x2_dit', 'relayvsr-x4': 'relayvsr_x4_dit', 'seedvr2-3b': 'seedvr2_3b_dit', 'seedvr2-7b': 'seedvr2_7b_sharp_dit' }[pi.pixelModel] : '';
   if (pxPkg) push(pxPkg);
   if (s.bonus.controlnet && s.bonus.controlnet !== 'off') push('controlnet_union_v2_int8');
+  collectReframeRequiredModels(s, push);
   return req;
 }
 
@@ -250,7 +287,7 @@ function _pwCheckPresetMissing(presetObj) {
   return miss.first ? { pkgId: miss.first.pkgId, label: miss.first.label.includes('点此') ? miss.first.label : `${miss.first.label} · 点此去模型管家补齐` } : null;
 }
 
-function _pwEnforceFoolproofing(targetSlots = null) {
+export function _pwEnforceFoolproofing(targetSlots = null) {
   const s = targetSlots || _pwState.slots;
   const notices = [];
   const t = s.base.target_task || 'video';
@@ -284,6 +321,17 @@ function _pwEnforceFoolproofing(targetSlots = null) {
   if (Number(s.sampling.cfg || 1) > 1.0 && s.sampling.window_mode === 'auto' && t !== 'image') {
     s.sampling.window_mode = 'off';
     notices.push('CFG > 1.0 要求单次直出不切滑窗，已自动将分窗模式调整为单次直出。');
+  }
+  if (t !== 'image' && s.dual_pass?.enabled) {
+    s.sampling.window_mode = 'off';
+    if (s.upscale.latent && s.upscale.latent !== 'off' && s.upscale.latent_enabled !== false) {
+      s.upscale.latent_enabled = false;
+      notices.push('同分辨率双采接力与潜空间 2× 放大互斥，已自动关闭潜空间二采（像素超分仍可用）。');
+    }
+    if (s.sampling.spectral && s.sampling.spectral !== 'off') {
+      s.sampling.spectral = 'off';
+      notices.push('同分辨率双采接力不支持频谱加速，已自动关闭 Spectral。');
+    }
   }
   if (t === 'swap' && s.base.submode === 'viggle_swap' && s.base.role_input_mode === 'blended_frame' && !s.base.pins) s.base.pins = '0';
   if (!targetSlots) _pwState.guardNotices = notices;
@@ -328,7 +376,7 @@ function _pwIsSlotMounted(slotKey) {
   return false;
 }
 
-function _pwSlotSummary(slotKey, customSlots = null) {
+export function _pwSlotSummary(slotKey, customSlots = null) {
   const s = customSlots || _pwState.slots;
   const t = s.base.target_task || 'video';
   if (slotKey === 'base') {
@@ -352,16 +400,17 @@ function _pwSlotSummary(slotKey, customSlots = null) {
     const pr = _PW_SAMPLING_PRESETS.find(p => p.id === s.sampling.preset);
     const stepLbl = s.sampling.knots ? `${Math.max(1, s.sampling.knots.split(',').length - 1)} 步` : `${s.sampling.steps || 6} 步`;
     const spkTag = s.sampling.spark_mode === 'off' ? 'Dense全量' : (s.sampling.spark_mode === 'auto' ? 'Spark自动' : 'Spark稀疏');
+    const dpChips = s.dual_pass?.enabled ? [`双采 ${s.dual_pass.split_step || '?'}步`] : [];
     return {
       main: pr ? pr.name : `${stepLbl} 自定义速度`,
-      sub: s.sampling.spark_mode === 'off' ? '已关稀疏注意力（抗油腻更细腻）' : (s.sampling.preset === 'czx15' ? '招牌电影光影质感' : (s.sampling.preset === 'anyflow4' ? '极速预览构图动作' : '日常稳定出片')),
-      chips: [stepLbl, spkTag, ...aqTag],
+      sub: s.dual_pass?.enabled ? `二采 ${s.dual_pass.pass2_sampler || 'euler'} · Spark=${s.dual_pass.pass2_spark_mode || 'off'}` : (s.sampling.spark_mode === 'off' ? '已关稀疏注意力（抗油腻更细腻）' : (s.sampling.preset === 'czx15' ? '招牌电影光影质感' : (s.sampling.preset === 'anyflow4' ? '极速预览构图动作' : '日常稳定出片'))),
+      chips: [stepLbl, ...dpChips, spkTag, ...aqTag],
     };
   }
   if (slotKey === 'loras') {
     const mounted = !!(s.loras.primary && s.loras.primary !== 'none') || !!s.loras.secondary || (s.loras.extra || []).some(x => x && x.file);
     if (!mounted) return { main: '未开启 · 跳过此步', sub: '可选叠加风格或加速滤镜', chips: [] };
-    const pMap = { auto_lightx2v: 'LightX2V 8步加速', auto_lightx2v_4step: 'LightX2V 4步极速', auto_anyflow2: 'AnyFlow2 加速', auto_pika: 'Pika 6步加速', auto_pika_8step: 'Pika 8步 HD', auto: '自动匹配加速' };
+    const pMap = { auto_lightx2v: 'LightX2V 8步加速', auto_lightx2v_4step: 'LightX2V 4步极速', auto_anyflow2: 'AnyFlow2 加速', auto_pika: 'Pika 6步加速', auto_pika_8step: 'Pika 8步 HD', auto_dmad_8step: 'DMAD 8步加速', auto_dmad_4step: 'DMAD 4步加速', auto: '自动匹配加速' };
     const extraCnt = (s.loras.extra || []).filter(x => x && x.file).length + (s.loras.secondary ? 1 : 0);
     return {
       main: s.loras.primary && s.loras.primary !== 'none' ? (pMap[s.loras.primary] || s.loras.primary) : '已叠加风格滤镜',
@@ -389,7 +438,7 @@ function _pwSlotSummary(slotKey, customSlots = null) {
   };
 }
 
-function _pwCompileToV2Payload(customSlots = null) {
+export function _pwCompileToV2Payload(customSlots = null) {
   const s = customSlots || _pwState.slots;
   const pi = pwPluginInfo(s);
   const t = s.base.target_task || 'video';
@@ -419,8 +468,15 @@ function _pwCompileToV2Payload(customSlots = null) {
     video_codec: s.hardware.video_codec || 'auto', audio_mode: s.hardware.audio_mode || 'generate',
     metadata_mode: s.hardware.metadata_mode || 'embed', preload_codecs: s.hardware.preload_codecs || 'auto',
     controlnet: t === 'image' ? 'off' : (s.bonus.controlnet || 'off'),
+    dual_pass_enabled: t !== 'image' && !!s.dual_pass?.enabled,
+    dual_pass_split_step: t !== 'image' && s.dual_pass?.enabled ? Math.round(Number(s.dual_pass.split_step) || 0) : 0,
+    dual_pass_sampler: s.dual_pass?.pass2_sampler || 'euler',
+    dual_pass_spark_mode: s.dual_pass?.pass2_spark_mode || 'off',
+    dual_pass_lora: t !== 'image' && s.dual_pass?.enabled ? (s.dual_pass.pass2_lora || 'none') : 'none',
+    dual_pass_lora_strength: Number(s.dual_pass?.pass2_lora_strength ?? 1.0),
+    dual_pass_extra_loras: t !== 'image' && s.dual_pass?.enabled ? (s.dual_pass.pass2_extra_loras || []).filter(x => x && x.file).map(x => ({ file: x.file, strength: Number(x.strength ?? 0.8), mode: x.mode || 'auto' })) : [],
   };
-  if (t === 'video') { params.video_submode = s.base.submode || 'standard'; params.mp = s.base.mp || '0.98'; params.seconds = Number(s.base.seconds) || 5; }
+  if (t === 'video') { params.video_submode = s.base.submode || 'standard'; params.mp = s.base.mp || '0.98'; params.seconds = Number(s.base.seconds) || 5; if (s.base.reframe_mode) params.reframe_mode = s.base.reframe_mode; }
   else if (t === 'image') { params.image_submode = s.base.submode || 'standard'; params.megapixels = s.base.mp || '4mp'; }
   else {
     params.swap_engine = s.base.submode || 'ref2va'; params.mp = s.base.mp || '0.98';
@@ -434,7 +490,7 @@ function _pwCompileToV2Payload(customSlots = null) {
   return { schema_version: 2, target_task: t, recommended_vram_gb: recVram, required_models: _pwCollectRequiredModels(s), slots: _pwClone(s), params };
 }
 
-function _pwSlotsFromRecipe(recipe) {
+export function _pwSlotsFromRecipe(recipe) {
   if (!recipe || typeof recipe !== 'object') return _pwMakeSlots();
   if (recipe.slots && typeof recipe.slots === 'object' && recipe.slots.base) return _pwMakeSlots(recipe.slots);
   const p = recipe.params || {};
@@ -454,12 +510,13 @@ function _pwSlotsFromRecipe(recipe) {
     sampling: { preset, sampler: p.sampler || 'auto', steps: Number(p.steps ?? 0), cfg: Number(p.cfg ?? 1.0), shift: p.shift || '', knots: p.knots || '', dwd_adapter: p.dwd_adapter || '', spark_mode: p.spark_mode || 'on', spark_tau: p.spark_tau ?? null, spark_warmup: p.spark_warmup ?? null, spark_min_rows: p.spark_min_rows ?? null, spark_reblock_reuse: p.spark_reblock_reuse || 'on', ref_cache: p.ref_cache || 'off', step_cache: p.step_cache || 'off', spectral: p.spectral || 'off', window_mode: p.window_mode || 'auto', allow_variants: [] },
     loras: { primary: p.lora || 'none', primary_strength: Number(p.lora_strength ?? 1.0), secondary: p.lora2 || '', secondary_strength: Number(p.lora2_strength ?? 0.8), extra: Array.isArray(p.extra_loras) ? p.extra_loras.map(x => ({ ...x })) : [] },
     upscale: { latent: p.latent_upscaler || 'off', latent_enabled: (p.latent_upscaler || 'off') !== 'off', latent_mode: p.latent_upscaler_mode || 'split', latent_scale: Number(p.latent_upscaler_scale || 2.0), latent_denoise: Number(p.latent_upscaler_denoise ?? 0.45), pixel: p.upscaler || 'off', pixel_enabled: (p.upscaler || 'off') !== 'off', pixel_scale: Number(p.upscaler_scale || 2.0), pixel_detail: Number(p.upscaler_detail ?? 1.0), pixel_color_fix: p.upscaler_color_fix || 'lab', pixel_tile: Number(p.upscaler_tile || 0) },
+    dual_pass: { enabled: !!p.dual_pass_enabled, split_step: Math.round(Number(p.dual_pass_split_step || 0)), pass2_sampler: p.dual_pass_sampler || 'euler', pass2_spark_mode: p.dual_pass_spark_mode || 'off', pass2_lora: p.dual_pass_lora || 'none', pass2_lora_strength: Number(p.dual_pass_lora_strength ?? 1.0), pass2_extra_loras: Array.isArray(p.dual_pass_extra_loras) ? p.dual_pass_extra_loras.map(x => ({ ...x })) : [] },
     hardware: { vram_policy: p.vram_policy || _pwGetStatus()?.config?.vram_policy || 'auto', refiner_residency: p.refiner_residency || 'auto', video_codec: p.video_codec || _pwGetStatus()?.config?.video_codec || 'auto', audio_mode: p.audio_mode || 'generate', metadata_mode: p.metadata_mode || 'embed', preload_codecs: p.preload_codecs || 'auto' },
     bonus: { controlnet: p.controlnet || 'off', inpaint: sub === 'inpaint' },
   });
 }
 
-function _pwHydrateFromRecipe(recipe) {
+export function _pwHydrateFromRecipe(recipe) {
   if (!recipe || typeof recipe !== 'object') return;
   _pwState.slots = _pwSlotsFromRecipe(recipe);
   _pwEnforceFoolproofing();
@@ -527,6 +584,15 @@ function _pwHydrateFromWorkspace(targetTask) {
       pixel: st.upscaler || 'off', pixel_scale: Number(st.upscalerScale || 2.0), pixel_detail: Number(st.upscalerDetail ?? 1.0),
       pixel_color_fix: st.upscalerColorFix || 'lab', pixel_tile: Number(st.upscalerTile || 0),
     },
+    dual_pass: {
+      enabled: t !== 'image' && !!st.dualPass?.enabled,
+      split_step: t !== 'image' ? Math.round(Number(st.dualPass?.splitStep) || 0) : 0,
+      pass2_sampler: st.dualPass?.sampler || 'euler',
+      pass2_spark_mode: st.dualPass?.sparkMode || 'off',
+      pass2_lora: st.dualPass?.lora || 'none',
+      pass2_lora_strength: Number(st.dualPass?.loraStrength ?? 1.0),
+      pass2_extra_loras: Array.isArray(st.dualPass?.extraLoras) ? st.dualPass.extraLoras.map(x => ({ ...x })) : [],
+    },
     hardware: {
       vram_policy: cfg.vram_policy || 'auto', refiner_residency: gVal(pfx + 'RefinerRes', 'auto'),
       video_codec: cfg.video_codec || 'auto', audio_mode: t === 'video' ? (st.audioMode || 'generate') : (t === 'image' ? 'none' : 'generate'),
@@ -548,7 +614,7 @@ function _pwOriginMeta(rec) {
 
 /* ================= GLOBAL MODALS HOST (SAVE / UNIVERSAL IMPORT / EIGA) ================= */
 
-function _pwEnsureGlobalModals() {
+export function _pwEnsureGlobalModals() {
   const host = document.getElementById('pwGlobalModalsHost');
   if (!host || host.dataset?.mounted === '1') return;
   if (host.dataset) host.dataset.mounted = '1';
@@ -584,8 +650,8 @@ export function pwCheckPresetMissing(presetObj) { return _pwCheckPresetMissing(p
 export function pwOriginMeta(rec) { return _pwOriginMeta(rec); }
 export function pwCompileSlotsToV2(customSlots = null) { return _pwCompileToV2Payload(customSlots); }
 export function pwHydrateRecipeToWorkshop(recipe) { _pwHydrateFromRecipe(recipe); }
-export function pwSyncHardwareSettings(slotsObj) { return _pwSyncSettingsIfChanged(slotsObj); }
-export function pwReadAndImportFile(file, opts = {}) { return _pwReadAndImportFile(file, opts); }
+export function pwSyncHardwareSettings(slotsObj) { return invokeAction('_pwSyncSettingsIfChanged', slotsObj); }
+export function pwReadAndImportFile(file, opts = {}) { return invokeAction('_pwReadAndImportFile', file, opts); }
 export function pwSetImportTargetTask(t) { _pwState.importTargetTask = t || 'video'; }
 export function pwGetDefaultRecipeId() { return _pwGetStorage(_PW_DEFAULT_RECIPE_KEY) || ''; }
 
@@ -628,6 +694,7 @@ function _pwEstimateTimeText(customSlots = null) {
   const secF = Math.max(0.6, (Number(s.base.seconds) || 5) / 5);
   const mpF = Number(s.base.mp || 0.98) <= 0.55 ? 0.62 : (Number(s.base.mp || 0.98) >= 1.4 ? 1.55 : 1.0);
   let est = steps * 2.6 * secF * mpF * mul * (s.sampling.dwd_adapter === 'auto_pih3' ? 0.6 : 1.0);
+  if (s.dual_pass?.enabled) est += 8 * secF * mul;
   if (pi.latentActive) est += 14 * secF * mul;
   if (pi.pixelActive) est += (pi.pixelModel.startsWith('seedvr2') ? 22 : 5) * secF;
   const lo = Math.max(6, Math.round(est * 0.85));
@@ -731,7 +798,7 @@ function _pwInstalledModelSummary() {
   return `已检测到 ${dits} 个底模 · ${loras} 个 LoRA`;
 }
 
-function _pwScheduleLiveHudPreview(immediate = false) {
+export function _pwScheduleLiveHudPreview(immediate = false) {
   if (!_pwState.open) return;
   clearTimeout(_pwState.previewTimer);
   _pwState.previewTimer = setTimeout(() => { _pwRunLiveHudPreview(); }, immediate ? 10 : 180);
@@ -834,7 +901,7 @@ function _pwRenderPartsBin() {
       ${_pwField('VAE 解码精度', `<select onchange="pwUpdateField('base','vae_dec_quant',this.value)">${_pwOpts([['int8', 'int8 (默认)'], ['int8:bf16', 'int8:bf16 (BF16 细腻)'], ['fp16', 'fp16 (无损)'], ['int4', 'int4 (30系省显存)']], s.base.vae_dec_quant || 'int8')}</select>`)}
     </div></div>`;
     const adv = `<div class="pw-knobs-grid">
-      ${_pwField('采样器', `<select onchange="pwUpdateField('sampling','sampler',this.value)">${_pwOpts(['auto', 'euler', 'lcm', 'res_2s', 'piflow'].map(v => [v, v]), s.sampling.sampler)}</select>`)}
+      ${_pwField('采样器', `<select onchange="pwUpdateField('sampling','sampler',this.value)">${_pwOpts(['auto', 'euler', 'lcm', 'er_sde', 'res_2s', 'res_multistep', 'euler_ancestral', 'dpmpp_2m', 'dpmpp_2m_sde', 'dpmpp_3m_sde', 'piflow'].map(v => [v, v]), s.sampling.sampler)}</select>`)}
       ${_pwField(`<span>步数 (0=跟曲线)</span><span class="mono">${esc(s.sampling.steps)}</span>`, `<input type="number" class="mono" min="0" max="50" value="${esc(s.sampling.steps)}" onchange="pwUpdateField('sampling','steps',Number(this.value))" />`)}
       ${_pwField(`<span>CFG</span><span class="mono">${esc(s.sampling.cfg)}</span>`, `<input type="number" class="mono" min="1" max="8" step="0.5" value="${esc(s.sampling.cfg)}" onchange="pwUpdateField('sampling','cfg',Number(this.value))" />`)}
       ${_pwField('Shift (视/音)', `<input type="text" class="mono" value="${esc(s.sampling.shift || '')}" placeholder="如 6/3 或留空" onchange="pwUpdateField('sampling','shift',this.value)" />`)}
@@ -849,21 +916,55 @@ function _pwRenderPartsBin() {
     const fam = _pwVariantFamilyFor(s.sampling.preset);
     const avOn = (s.sampling.allow_variants || []).length > 1;
     const varOptRow = (fam.length > 1 || avOn) ? `<div class="pw-up-opt-row"><label class="pw-plug-chk${avOn ? ' is-on' : ''}"><input type="checkbox"${avOn ? ' checked' : ''} onchange="pwToggleAllowVariants(this.checked)" /><span>允许小白在新手模式切换步数档位（取消勾选则完全定死当前步数）</span></label></div>` : '';
+    const dp = s.dual_pass || {};
+    const dpOn = !!dp.enabled;
+    const knotsArr = String(s.sampling.knots || '').split(/[\s,，]+/).filter(Boolean).map(Number).filter(n => !Number.isNaN(n));
+    const totalStepsDp = knotsArr.length >= 2 ? knotsArr.length - 1 : (Number(s.sampling.steps) || 6);
+    const splitVal = Math.round(Number(dp.split_step) || 0);
+    const validSplit = splitVal >= 1 && splitVal < totalStepsDp;
+    const p1Pct = validSplit ? Math.round((splitVal / totalStepsDp) * 100) : 65;
+    const p2Pct = 100 - p1Pct;
+    const splitSigmaTxt = (validSplit && knotsArr.length >= 2 && splitVal < knotsArr.length) ? `σ=${Number(knotsArr[splitVal].toFixed(4))}` : '';
+    const dpLoraChoices = [['none', '不使用'], ['auto_pika', '自动：Pika 6步 Flex'], ['auto_pika_8step', '自动：Pika 8步 HD'], ['auto_lightx2v', '自动：LightX2V 8步'], ['auto_lightx2v_4step', '自动：LightX2V 4步'], ['auto_dmad_4step', '自动：DMAD 4步'], ['auto_dmad_8step', '自动：DMAD 8步'], ['auto_anyflow2', '自动：AnyFlow2 连续轨']];
+    const dpExtraList = Array.isArray(dp.pass2_extra_loras) ? dp.pass2_extra_loras : [];
+    const dpBox = `<div class="pw-dp-box">
+      <div class="pw-dp-hd">
+        <label class="pw-dp-toggle"><input type="checkbox"${dpOn ? ' checked' : ''} onchange="pwToggleDualPass(this.checked)" /><span>⚡ 同分辨率双采接力（一采 → 二采）</span></label>
+        <span class="pw-dp-hint">${dpOn ? '沿用上方 Sigma 曲线零加噪接力，自动锁单窗并关闭潜空间 2× 放大（像素超分仍可用）' : '关闭时按常规单采运行，开启后可为后半段切换采样器、Spark 与 LoRA'}</span>
+      </div>
+      ${dpOn ? `
+        <div class="pw-dp-bar">
+          <div class="pw-dp-seg p1" style="width:${p1Pct}%;">一采 0→${validSplit ? splitVal : '?'} 步${splitSigmaTxt ? ` (1.0→${splitSigmaTxt})` : ''}</div>
+          <div class="pw-dp-seg p2" style="width:${p2Pct}%;">二采 ${validSplit ? splitVal : '?'}→${totalStepsDp} 步 (${esc(dp.pass2_sampler || 'euler')})</div>
+        </div>
+        <div class="pw-knobs-grid">
+          ${_pwField(`<span>切分步数 (1..${Math.max(1, totalStepsDp - 1)})</span><span class="mono">${validSplit ? `${splitVal}+${totalStepsDp - splitVal}` : '待设置'}</span>`, `<input type="number" class="mono" min="1" max="${Math.max(1, totalStepsDp - 1)}" value="${esc(splitVal || '')}" placeholder="如 ${Math.max(1, totalStepsDp - 3)}" onchange="pwUpdateDualPassField('split_step',Math.round(Number(this.value)||0))" />`)}
+          ${_pwField('二采采样器', `<select onchange="pwUpdateDualPassField('pass2_sampler',this.value)">${_pwOpts(['euler', 'lcm', 'er_sde', 'res_2s', 'res_multistep', 'euler_ancestral', 'dpmpp_2m', 'dpmpp_2m_sde', 'dpmpp_3m_sde'].map(v => [v, v]), dp.pass2_sampler || 'euler')}</select>`)}
+          ${_pwField('二采 Spark 注意力', `<select onchange="pwUpdateDualPassField('pass2_spark_mode',this.value)">${_pwOpts([['off', '关闭 · Dense 稠密收口（推荐）'], ['on', '开启 · Spark 稀疏'], ['auto', '自动']], dp.pass2_spark_mode || 'off')}</select>`)}
+          ${_pwField('二采主 LoRA', `<select onchange="pwUpdateDualPassField('pass2_lora',this.value)">${_pwRenderLoraOptions(loras, dp.pass2_lora || 'none', dpLoraChoices, true)}</select>`)}
+          ${_pwField(`<span>二采主强度</span><span class="mono">${esc(Number(dp.pass2_lora_strength ?? 1.0).toFixed(2))}</span>`, `<input type="range" min="0" max="2" step="0.05" value="${esc(dp.pass2_lora_strength ?? 1.0)}" oninput="pwUpdateDualPassField('pass2_lora_strength',Number(this.value))" />`)}
+        </div>
+        <div class="pw-dp-loras">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;"><span class="pw-sec-hint">二采额外叠挂：${dpExtraList.length} 个</span><button type="button" class="btn btn-sm" onclick="pwAddDualPassExtraLora()">+ 添加二采叠挂 LoRA</button></div>
+          ${dpExtraList.map((ex, idx) => `<div class="pw-dp-extra-row"><select style="flex:1;min-width:0;padding:5px 8px;border-radius:8px;border:1px solid var(--line);background:var(--surface);" onchange="pwUpdateDualPassExtraLora(${idx},'file',this.value)">${_pwRenderLoraOptions(loras, ex.file || '', [['', '选择二采 LoRA...']], false)}</select><input type="number" class="mono" step="0.05" min="0" max="2" value="${esc(ex.strength ?? 0.8)}" style="width:68px;padding:5px 6px;border-radius:8px;border:1px solid var(--line);background:var(--surface);" onchange="pwUpdateDualPassExtraLora(${idx},'strength',Number(this.value))" /><button type="button" class="pw-icon-btn danger" onclick="pwRemoveDualPassExtraLora(${idx})">移除</button></div>`).join('')}
+        </div>` : ''}
+    </div>`;
     return `${varOptRow}<div class="pw-parts-grid">${_PW_SAMPLING_PRESETS.map(pr => {
       const on = s.sampling.preset === pr.id;
       return `<div class="pw-part-card ${on ? 'is-mounted' : ''}" draggable="true" ondragstart="pwOnPartDragStart(event,'sampling','${esc(pr.id)}')" onclick="pwMountPart('sampling','${esc(pr.id)}')"><div class="pw-part-hd"><span class="pw-part-name">${esc(pr.name)}</span><span class="pw-part-pill">${on ? '✓ 已选中' : esc(pr.badge)}</span></div><div class="pw-part-desc">${esc(pr.sub)}</div></div>`;
-    }).join('')}</div>${accelBar}${_pwAdvWrap('sampling', adv)}`;
+    }).join('')}</div>${accelBar}${dpBox}${_pwAdvWrap('sampling', adv)}`;
   }
 
   if (sel === 'loras') {
     const locked = (t === 'swap' && (s.base.submode === 'viggle_swap' || s.base.submode === 'viggle_edit')) || s.sampling.dwd_adapter === 'auto_pih3';
     const quickLoras = [['none', '不叠加（原生直出）', '电影 15 步或 Viggle 推荐不挂加速滤镜。', '默认'], ['auto_pika', 'Pika 6步 Flex', '日常出片最常用的均衡加速。', '6步'], ['auto_pika_8step', 'Pika 8步 HD', '细节与动态更强的 Pika 8步档。', '8步HD'], ['auto_lightx2v', 'LightX2V 8步加速', '官方主力加速，大动态镜头最稳。', '8步'], ['auto_lightx2v_4step', 'LightX2V 4步极速', 'Turbo 4步兼容加速档。', '4步'], ['auto_anyflow2', 'AnyFlow 连续轨加速', '4/6/8 步自由切换抽卡验证。', '抽卡']];
+    const primaryLoraChoices = [['none', '不使用'], ['auto_lightx2v', '自动：LightX2V 8步'], ['auto_lightx2v_4step', '自动：LightX2V 4步'], ['auto_anyflow2', '自动：AnyFlow2 连续轨'], ['auto_pika', '自动：Pika 6步 Flex'], ['auto_pika_8step', '自动：Pika 8步 HD'], ['auto_dmad_8step', '自动：DMAD 8步'], ['auto_dmad_4step', '自动：DMAD 4步']];
     const adv = `<div class="pw-knobs-grid">
-      ${_pwField('指定主 LoRA 文件', `<select ${locked ? 'disabled' : ''} onchange="pwUpdateField('loras','primary',this.value)">${_pwOpts([['none', '不使用'], ['auto_lightx2v', '自动：LightX2V 8步'], ['auto_lightx2v_4step', '自动：LightX2V 4步'], ['auto_anyflow2', '自动：AnyFlow2 连续轨'], ['auto_pika', '自动：Pika 6步 Flex'], ['auto_pika_8step', '自动：Pika 8步 HD']], s.loras.primary)}${loras.map(l => `<option value="${esc(l.filename)}"${s.loras.primary === l.filename ? ' selected' : ''} data-i18n-skip>${esc(l.filename)} (${l.size_gb}G)</option>`).join('')}</select>`)}
+      ${_pwField('指定主 LoRA 文件', `<select ${locked ? 'disabled' : ''} onchange="pwUpdateField('loras','primary',this.value)">${_pwRenderLoraOptions(loras, s.loras.primary, primaryLoraChoices, true)}</select>`)}
       ${_pwField(`<span>主强度</span><span class="mono">${esc(Number(s.loras.primary_strength ?? 1.0).toFixed(2))}</span>`, `<input type="range" min="0" max="2" step="0.05" value="${esc(s.loras.primary_strength ?? 1.0)}" ${locked ? 'disabled' : ''} oninput="pwUpdateField('loras','primary_strength',Number(this.value))" />`)}
-      ${_pwField('副 LoRA（风格叠挂）', `<select ${locked ? 'disabled' : ''} onchange="pwUpdateField('loras','secondary',this.value)"><option value=""${!s.loras.secondary ? ' selected' : ''}>不挂载</option>${loras.map(l => `<option value="${esc(l.filename)}"${s.loras.secondary === l.filename ? ' selected' : ''} data-i18n-skip>${esc(l.filename)} (${l.size_gb}G)</option>`).join('')}</select>`)}
+      ${_pwField('副 LoRA（风格叠挂）', `<select ${locked ? 'disabled' : ''} onchange="pwUpdateField('loras','secondary',this.value)">${_pwRenderLoraOptions(loras, s.loras.secondary || '', [['', '不挂载']], true)}</select>`)}
       ${_pwField(`<span>副强度</span><span class="mono">${esc(Number(s.loras.secondary_strength ?? 0.8).toFixed(2))}</span>`, `<input type="range" min="0" max="2" step="0.05" value="${esc(s.loras.secondary_strength ?? 0.8)}" ${locked ? 'disabled' : ''} oninput="pwUpdateField('loras','secondary_strength',Number(this.value))" />`)}
-    </div><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;"><span class="pw-sec-hint">额外叠挂：${(s.loras.extra || []).length} 个</span><button type="button" class="btn btn-sm" ${locked ? 'disabled' : ''} onclick="pwAddExtraLora()">+ 叠挂一个额外 LoRA</button></div>${(s.loras.extra || []).map((ex, idx) => `<div style="display:flex;gap:8px;align-items:center;"><select style="flex:1;min-width:0;padding:5px 8px;border-radius:8px;border:1px solid var(--line);background:var(--surface);" onchange="pwUpdateExtraLora(${idx},'file',this.value)"><option value="">选择风格 LoRA...</option>${loras.map(l => `<option value="${esc(l.filename)}"${ex.file === l.filename ? ' selected' : ''} data-i18n-skip>${esc(l.filename)}</option>`).join('')}</select><input type="number" class="mono" step="0.1" min="0" max="2" value="${esc(ex.strength ?? 0.8)}" style="width:68px;padding:5px 6px;border-radius:8px;border:1px solid var(--line);background:var(--surface);" onchange="pwUpdateExtraLora(${idx},'strength',Number(this.value))" /><button type="button" class="pw-icon-btn danger" onclick="pwRemoveExtraLora(${idx})">移除</button></div>`).join('')}`;
+    </div><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;"><span class="pw-sec-hint">额外叠挂：${(s.loras.extra || []).length} 个</span><button type="button" class="btn btn-sm" ${locked ? 'disabled' : ''} onclick="pwAddExtraLora()">+ 叠挂一个额外 LoRA</button></div>${(s.loras.extra || []).map((ex, idx) => `<div style="display:flex;gap:8px;align-items:center;"><select style="flex:1;min-width:0;padding:5px 8px;border-radius:8px;border:1px solid var(--line);background:var(--surface);" onchange="pwUpdateExtraLora(${idx},'file',this.value)">${_pwRenderLoraOptions(loras, ex.file || '', [['', '选择风格 LoRA...']], false)}</select><input type="number" class="mono" step="0.1" min="0" max="2" value="${esc(ex.strength ?? 0.8)}" style="width:68px;padding:5px 6px;border-radius:8px;border:1px solid var(--line);background:var(--surface);" onchange="pwUpdateExtraLora(${idx},'strength',Number(this.value))" /><button type="button" class="pw-icon-btn danger" onclick="pwRemoveExtraLora(${idx})">移除</button></div>`).join('')}`;
     return `<div class="pw-parts-grid">${quickLoras.map(([val, name, desc, tag]) => {
       const on = s.loras.primary === val;
       return `<div class="pw-part-card ${on ? 'is-mounted' : ''} ${locked && val !== 'none' ? 'is-disabled' : ''}" onclick="${locked && val !== 'none' ? `toast('当前流派/底座已锁定禁用外挂 LoRA')` : `pwMountPart('loras','${esc(val)}')`}"><div class="pw-part-hd"><span class="pw-part-name">${esc(name)}</span><span class="pw-part-pill">${on ? '✓ 当前' : esc(tag)}</span></div><div class="pw-part-desc">${esc(desc)}</div></div>`;
@@ -940,7 +1041,7 @@ function _pwUpdateHudDom() {
   }
 }
 
-function _pwAllBuiltinTemplates() {
+export function _pwAllBuiltinTemplates() {
   return [..._PW_SCENE_CARDS, ...(_PW_EXTRA_TASK_CARDS.swap || []), ...(_PW_EXTRA_TASK_CARDS.image || [])];
 }
 
@@ -961,12 +1062,12 @@ function _pwRenderConfigCard(item, isSaved, gpu, defId, showTaskTag, catLabel = 
   const name = isSaved ? item.name : item.title;
   const healthShort = health.status === 'ok' ? '🟢 可用' : (health.status === 'missing' ? `🟠 缺${health.missingCount}` : (health.status === 'over' ? '🔴 显存紧' : '🟡 偏紧'));
   const stepBrief = t === 'image' ? `${Number(slots.sampling.steps) || 6}步` : (slots.base.submode === 'viggle_swap' && slots.base.role_input_mode === 'blended_frame' ? '融图·锁0帧' : (slots.sampling.preset === 'czx15' ? '15步电影' : (slots.sampling.knots ? `${Math.max(1, slots.sampling.knots.split(',').length - 1)}步` : `${slots.sampling.steps || 6}步`)));
-  const modeTag = t === 'video' ? ({ standard: '文生/单图', fl2va: '首尾帧', multiref: '锁脸·Ref2VA', extend: '续拍' }[slots.base.submode] || '') : '';
+  const modeTag = t === 'video' ? ({ standard: '文生/单图', fl2va: '首尾帧', multiref: '锁脸·Ref2VA', extend: '续拍', inpaint: slots.base.reframe_mode === 'outpaint' ? 'AI扩画幅' : (slots.base.reframe_mode === 'erase' ? '涂抹救片' : '局部重绘') }[slots.base.submode] || '') : '';
   const accelTag = [t !== 'image' && slots.sampling.spark_mode === 'off' ? 'Dense' : '', slots.base.attn_quant && slots.base.attn_quant !== 'auto' ? `Attn:${String(slots.base.attn_quant).toUpperCase()}` : ''].filter(Boolean).join('·');
   const varHtml = !isSaved && Array.isArray(item.variants) && item.variants.length ? item.variants.map(vid => { const vp = _pwSmpById(vid); return vp ? `<button type="button" class="pw-var-pill ${slots.sampling.preset === vid ? 'active' : ''}" onclick="event.stopPropagation();pwPickCardVariant('${esc(item.id)}','${esc(vid)}')">${esc(vp.pill || vp.badge)}</button>` : ''; }).join('') : '';
   const plugHtml = !isSaved
     ? [['latent', pi.latentMounted, pi.latentActive, '二采'], ['pixel', pi.pixelMounted, pi.pixelActive, '超分']].filter(x => x[1]).map(([k, , on, lbl]) => `<label class="pw-plug-chk${on ? ' is-on' : ''}" onclick="event.stopPropagation()"><input type="checkbox"${on ? ' checked' : ''} onchange="pwToggleCardPlugin('${esc(item.id)}','${k}')" /><span>${lbl}</span></label>`).join('')
-    : [[pi.latentMounted, '二采'], [pi.pixelMounted, '超分'], [pi.allowVariants.length > 1, '多档']].filter(x => x[0]).map(([, lbl]) => `<span class="pw-plug-badge">${lbl}</span>`).join('');
+    : [[!!slots.dual_pass?.enabled, '双采'], [pi.latentMounted, '二采'], [pi.pixelMounted, '超分'], [pi.allowVariants.length > 1, '多档']].filter(x => x[0]).map(([, lbl]) => lbl === '双采' ? `<span class="pw-dp-badge">⚡ ${lbl}</span>` : `<span class="pw-plug-badge">${lbl}</span>`).join('');
   const catHtml = catLabel ? `<span class="pw-cat-inline">${esc(catLabel)}</span>` : '';
   const ctrlRow = (catHtml || varHtml || plugHtml) ? `<div class="pw-card-controls">${catHtml}${varHtml}${plugHtml}</div>` : '';
   return `<article class="pw-cfg-card ${isSaved ? 'is-mine' : 'is-official'} ${isDef ? 'is-default' : ''}">
@@ -1223,7 +1324,7 @@ export function pwUsePresetFromList(kind, id) {
     _pwState.slots = _pwResolveCardSlots(tpl); _pwEnforceFoolproofing();
     _pwState.activeSceneId = tpl.id; _pwState.activeSavedId = '';
   }
-  return pwApplyAndGo();
+  return invokeAction('pwApplyAndGo');
 }
 
 export function pwAutoTuneForGpu() {
@@ -1267,8 +1368,8 @@ export async function pwQuickSaveFromEditor(asCopy = false) {
     store.recipes = res.recipes || []; globalThis.recipes = store.recipes;
     _pwState.activeSavedId = res.recipe?.id || ''; _pwState.activeSceneId = '';
     _pwState.editorMode = 'edit_saved'; _pwState.editorTitle = res.recipe?.name || name;
-    if (res.recipe) _pwSyncActivePresetsAfterSave(res.recipe);
-    renderRecipePills(); invokeAction('renderBeginnerPresetDocks'); pwSyncProPresetBars();
+    if (res.recipe) invokeAction('_pwSyncActivePresetsAfterSave', res.recipe);
+    renderRecipePills(); invokeAction('renderBeginnerPresetDocks'); invokeAction('pwSyncProPresetBars');
     if (_pwState.open) renderPresetWorkshop();
     toast(existing ? `已保存并同步：${name}` : `已保存到配置列表：${name}`);
   } catch (err) { toast('保存失败：' + (err?.message || err)); }
@@ -1341,6 +1442,42 @@ export function pwUpdateField(slotKey, field, val) {
 export function pwAddExtraLora() { _pwState.slots.loras.extra.push({ file: '', strength: 0.8, mode: 'auto' }); renderPresetWorkshop(); }
 export function pwUpdateExtraLora(idx, field, val) { const it = _pwState.slots.loras.extra?.[idx]; if (!it) return; it[field] = val; renderPresetWorkshop(); _pwScheduleLiveHudPreview(); }
 export function pwRemoveExtraLora(idx) { _pwState.slots.loras.extra?.splice?.(idx, 1); renderPresetWorkshop(); _pwScheduleLiveHudPreview(); }
+export function pwToggleDualPass(enabled) {
+  const s = _pwState.slots;
+  if (!s.dual_pass) s.dual_pass = { enabled: false, split_step: 0, pass2_sampler: 'euler', pass2_spark_mode: 'off', pass2_lora: 'none', pass2_lora_strength: 1.0, pass2_extra_loras: [] };
+  s.dual_pass.enabled = !!enabled;
+  if (enabled && (!s.dual_pass.split_step || s.dual_pass.split_step < 1)) {
+    const kLen = String(s.sampling.knots || '').split(/[\s,，]+/).filter(Boolean).length;
+    const tot = kLen >= 2 ? kLen - 1 : (Number(s.sampling.steps) || 6);
+    s.dual_pass.split_step = Math.max(1, tot - 3);
+  }
+  _pwState.activeSceneId = '';
+  renderPresetWorkshop(); _pwScheduleLiveHudPreview(true);
+}
+export function pwUpdateDualPassField(field, val) {
+  const s = _pwState.slots;
+  if (!s.dual_pass) return;
+  s.dual_pass[field] = val;
+  _pwState.activeSceneId = '';
+  renderPresetWorkshop(); _pwScheduleLiveHudPreview();
+}
+export function pwAddDualPassExtraLora() {
+  const s = _pwState.slots;
+  if (!s.dual_pass) return;
+  if (!Array.isArray(s.dual_pass.pass2_extra_loras)) s.dual_pass.pass2_extra_loras = [];
+  s.dual_pass.pass2_extra_loras.push({ file: '', strength: 0.5, mode: 'auto' });
+  renderPresetWorkshop();
+}
+export function pwUpdateDualPassExtraLora(idx, field, val) {
+  const it = _pwState.slots.dual_pass?.pass2_extra_loras?.[idx];
+  if (!it) return;
+  it[field] = val;
+  renderPresetWorkshop(); _pwScheduleLiveHudPreview();
+}
+export function pwRemoveDualPassExtraLora(idx) {
+  _pwState.slots.dual_pass?.pass2_extra_loras?.splice?.(idx, 1);
+  renderPresetWorkshop(); _pwScheduleLiveHudPreview();
+}
 export function pwToggleBonusDock() { _pwState.bonusOpen = !_pwState.bonusOpen; renderPresetWorkshop(); }
 
 export function pwToggleAllowVariants(enabled) {
@@ -1391,6 +1528,9 @@ export function pwApplyPreviewFix(idx) {
   if (patch.metadata_mode != null) s.hardware.metadata_mode = patch.metadata_mode;
   if ('spark_warmup' in patch) s.sampling.spark_warmup = (patch.spark_warmup === '' || patch.spark_warmup == null) ? null : Number(patch.spark_warmup);
   if (patch.pins != null) s.base.pins = String(patch.pins);
+  if (patch.dual_pass_enabled != null && s.dual_pass) s.dual_pass.enabled = !!patch.dual_pass_enabled;
+  if (patch.dual_pass_split_step != null && s.dual_pass) s.dual_pass.split_step = Math.round(Number(patch.dual_pass_split_step) || 0);
+  if (patch.dual_pass_lora != null && s.dual_pass) s.dual_pass.pass2_lora = String(patch.dual_pass_lora);
   renderPresetWorkshop(); _pwScheduleLiveHudPreview(true);
   toast('已自动修复参数冲突');
 }
@@ -1459,8 +1599,8 @@ export async function pwConfirmSavePreset() {
     store.recipes = res.recipes || []; globalThis.recipes = store.recipes;
     _pwState.activeSavedId = res.recipe?.id || ''; _pwState.activeSceneId = '';
     if (_pwState.view === 'editor') { _pwState.editorMode = 'edit_saved'; _pwState.editorTitle = res.recipe?.name || name; }
-    if (res.recipe) _pwSyncActivePresetsAfterSave(res.recipe);
-    pwCloseSaveModal(); renderRecipePills(); invokeAction('renderBeginnerPresetDocks'); pwSyncProPresetBars();
+    if (res.recipe) invokeAction('_pwSyncActivePresetsAfterSave', res.recipe);
+    pwCloseSaveModal(); renderRecipePills(); invokeAction('renderBeginnerPresetDocks'); invokeAction('pwSyncProPresetBars');
     if (_pwState.open) renderPresetWorkshop();
     toast(`已保存并同步：${_pwGetI18n()?.protect?.(name) || name}`);
   } catch (err) { toast('保存失败：' + (err?.message || err)); }
@@ -1480,309 +1620,17 @@ export async function pwDeleteSavedRecipe(id) {
     if (_pwState.activeSavedId === id) _pwState.activeSavedId = '';
     if (_pwGetStorage(_PW_DEFAULT_RECIPE_KEY) === id) _pwSetStorage(_PW_DEFAULT_RECIPE_KEY, '');
     ['video', 'swap', 'image'].forEach(k => { if (state[k]?.activePreset?.id === id) { state[k].activePreset = null; invokeAction('bwOnPresetDeleted', k); } });
-    renderRecipePills(); invokeAction('renderBeginnerPresetDocks'); pwSyncProPresetBars();
+    renderRecipePills(); invokeAction('renderBeginnerPresetDocks'); invokeAction('pwSyncProPresetBars');
     if (_pwState.open) renderPresetWorkshop();
     toast('已删除该自定义配置');
   } catch (err) { toast(err?.message || '删除失败'); }
 }
 
-function _pwDownloadJsonFile(filename, dataObj) {
-  if (typeof Blob !== 'function' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') return toast('当前环境不支持文件下载');
-  const url = URL.createObjectURL(new Blob([JSON.stringify(dataObj, null, 2)], { type: 'application/json;charset=utf-8' }));
-  const a = document.createElement('a'); a.href = url; a.download = filename;
-  document.body?.appendChild?.(a); a.click?.(); a.remove?.();
-  setTimeout(() => URL.revokeObjectURL?.(url), 1000);
-}
-
-export function pwExportCurrentJson() {
-  const compiled = _pwCompileToV2Payload();
-  const scene = _pwAllBuiltinTemplates().find(c => c.id === _pwState.activeSceneId);
-  const saved = _pwGetRecipes().find(r => r.id === _pwState.activeSavedId);
-  const name = _pwState.editorTitle || saved?.name || scene?.title || 'Tela_Workshop_Preset';
-  const author = (document.getElementById('pwSaveAuthor')?.value || saved?.author || '').trim();
-  const safeName = String(name).replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 48) || 'tela_preset';
-  _pwDownloadJsonFile(`${safeName}.tela-preset.json`, { id: saved?.id || `preset_${Date.now()}`, name, author, origin: saved?.origin || 'workshop', builtin: false, badge: 'Tela 分享卡 v2', source: 'tela_preset_v2', desc: saved?.desc || scene?.desc || '由 Tela Studio 配置中心导出的全链路配置分享卡', saved_at: new Date().toISOString().slice(0, 16).replace('T', ' '), schema_version: 2, target_task: compiled.target_task, recommended_vram_gb: compiled.recommended_vram_gb, required_models: compiled.required_models, scene_tags: saved?.scene_tags || ['Tela配置中心', compiled.target_task], slots: compiled.slots, params: compiled.params });
-  toast(`已导出分享卡：${safeName}.tela-preset.json`);
-}
-
-export function pwExportRecipeById(id) {
-  const rec = _pwGetRecipes().find(r => r.id === id);
-  if (rec) {
-    const safeName = String(rec.name || id).replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 48);
-    _pwDownloadJsonFile(`${safeName}.tela-preset.json`, { schema_version: 2, ...rec });
-    toast(`已导出：${safeName}.tela-preset.json`);
-    return;
-  }
-  const tpl = _pwAllBuiltinTemplates().find(c => c.id === id);
-  if (!tpl) return;
-  const compiled = _pwCompileToV2Payload(_pwResolveCardSlots(tpl));
-  const safeName = String(tpl.title || id).replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 48);
-  _pwDownloadJsonFile(`${safeName}.tela-preset.json`, { id: tpl.id, name: tpl.title, author: 'Tela 官方', origin: 'builtin', builtin: false, badge: 'Tela 分享卡 v2', source: 'tela_preset_v2', desc: tpl.desc || '', schema_version: 2, target_task: compiled.target_task, recommended_vram_gb: compiled.recommended_vram_gb, required_models: compiled.required_models, scene_tags: tpl.chips || [compiled.target_task], slots: compiled.slots, params: compiled.params });
-  toast(`已导出：${safeName}.tela-preset.json`);
-}
-
-export function pwExportMyBundle() {
-  const saved = _pwGetRecipes().filter(r => !r.builtin);
-  if (!saved.length) return toast('当前暂无自建配置，请点击任意卡片上的「📤 导出」导出单份配置');
-  if (saved.length === 1) return pwExportRecipeById(saved[0].id);
-  const stamp = new Date().toISOString().slice(0, 10);
-  _pwDownloadJsonFile(`tela_my_presets_${stamp}.tela-presets-bundle.json`, { schema_version: 2, bundle: true, exported_at: new Date().toISOString().slice(0, 16).replace('T', ' '), count: saved.length, recipes: saved.map(r => ({ schema_version: 2, ...r })) });
-  toast(`已打包导出全部 ${saved.length} 套我的配置`);
-}
-
-/* --- Universal Importer (Tela Preset v2 + ComfyUI JSON) --- */
-
-export function pwOpenUniversalImporter(preferredTask = '') {
-  _pwEnsureGlobalModals();
-  _pwState.importTargetTask = ['video', 'swap', 'image'].includes(preferredTask) ? preferredTask : (store.task || 'video');
-  _pwState.importDraft = null;
-  const ta = document.getElementById('pwImportJsonText'); if (ta) ta.value = '';
-  const pv = document.getElementById('pwImportPreviewBox'); if (pv) pv.innerHTML = '';
-  const btn = document.getElementById('pwBtnCommitImport'); if (btn) btn.disabled = true;
-  document.getElementById('pwImportModal')?.classList?.remove('hidden');
-}
-
-export function pwCloseImportModal() { document.getElementById('pwImportModal')?.classList?.add('hidden'); }
-export function pwTriggerImportPick() { _pwEnsureGlobalModals(); document.getElementById('pwImportFileInput')?.click?.(); }
-export function pwOnModalImportDragOver(ev) { ev.preventDefault(); document.getElementById('pwModalImportDrop')?.classList?.add('is-dragover'); }
-export function pwOnModalImportDragLeave() { document.getElementById('pwModalImportDrop')?.classList?.remove('is-dragover'); }
-export function pwOnModalImportDrop(ev) { ev.preventDefault(); document.getElementById('pwModalImportDrop')?.classList?.remove('is-dragover'); const f = ev.dataTransfer?.files?.[0]; if (f) _pwReadAndImportFile(f, { previewInModal: true }); }
-export function pwHandleImportFile(ev) { const f = ev.target?.files?.[0]; if (f) _pwReadAndImportFile(f, { previewInModal: !document.getElementById('pwImportModal')?.classList?.contains('hidden') }); if (ev.target) ev.target.value = ''; }
-
-async function _pwParseRawImportText(raw, fallbackName = '导入配置') {
-  const parsed = JSON.parse(raw);
-  if (parsed && typeof parsed === 'object' && parsed.bundle && Array.isArray(parsed.recipes) && parsed.recipes.length) {
-    const items = parsed.recipes.filter(x => x && typeof x === 'object' && (x.params || x.slots));
-    if (!items.length) throw new Error('配置合集内无有效配置项');
-    const bodies = items.map((it, idx) => { _pwHydrateFromRecipe(it); const c = _pwCompileToV2Payload(); return { name: String(it.name || `${fallbackName} #${idx + 1}`).trim(), desc: String(it.desc || '导入的配置合集'), author: String(it.author || '').trim(), origin: it.origin || 'imported', badge: '导入合集', source: 'tela_preset_v2', schema_version: 2, target_task: c.target_task, recommended_vram_gb: it.recommended_vram_gb || c.recommended_vram_gb, required_models: Array.isArray(it.required_models) ? it.required_models : c.required_models, scene_tags: Array.isArray(it.scene_tags) ? it.scene_tags : ['导入配置'], slots: c.slots, params: c.params }; });
-    return { kindLabel: `Tela 配置合集 (${bodies.length} 套)`, highlights: bodies.slice(0, 6).map(b => `${b.name} (${b.target_task.toUpperCase()})`), saveBody: bodies[0], bundleBodies: bodies };
-  }
-  if (parsed && typeof parsed === 'object' && (parsed.schema_version || (parsed.params && parsed.name))) {
-    _pwHydrateFromRecipe(parsed);
-    const compiled = _pwCompileToV2Payload(), pi = pwPluginInfo(compiled.slots);
-    return {
-      kindLabel: 'Tela 通用配置卡 v2',
-      highlights: [`任务：${compiled.target_task.toUpperCase()}`, `底模与模式：${_pwSlotSummary('base').main}`, `采样流派：${_pwSlotSummary('sampling').main}`, ...(pi.latentActive || pi.pixelActive ? [`画质放大：${_pwSlotSummary('upscale').main}`] : [])],
-      saveBody: { name: String(parsed.name || fallbackName).trim(), desc: String(parsed.desc || '导入的配置分享卡'), author: String(parsed.author || '').trim(), origin: parsed.origin || 'imported', badge: '导入分享卡', source: 'tela_preset_v2', schema_version: 2, target_task: compiled.target_task, recommended_vram_gb: parsed.recommended_vram_gb || compiled.recommended_vram_gb, required_models: Array.isArray(parsed.required_models) ? parsed.required_models : compiled.required_models, scene_tags: Array.isArray(parsed.scene_tags) ? parsed.scene_tags : ['导入配置'], slots: compiled.slots, params: compiled.params },
-    };
-  }
-  const comfy = await callApiJson('/api/recipes/parse-comfy', { method: 'POST', body: JSON.stringify({ raw_json: raw }) });
-  _pwHydrateFromRecipe({ name: comfy.suggested_name || fallbackName, target_task: 'video', params: comfy.params || {} });
-  const compiled = _pwCompileToV2Payload();
-  const reqModels = [...new Set([...(compiled.required_models || []), ...(comfy.params?.referenced_models || [])])];
-  return {
-    kindLabel: 'ComfyUI 工作流自动提取',
-    highlights: (comfy.highlights || []).map(h => `${h.key}：${h.value}`),
-    saveBody: { name: comfy.suggested_name || fallbackName, desc: '从 ComfyUI 工作流自动提取 Sigmas / Spark / LoRA 与画质参数', author: '', origin: 'comfyui', badge: 'ComfyUI 提取', source: 'comfyui', schema_version: 2, target_task: compiled.target_task, recommended_vram_gb: compiled.recommended_vram_gb, required_models: reqModels, scene_tags: ['ComfyUI提取', 'Sigmas曲线'], slots: compiled.slots, params: compiled.params },
-  };
-}
-
-export async function pwParseImportTextarea() {
-  const raw = (document.getElementById('pwImportJsonText')?.value || '').trim();
-  if (!raw) return toast('请先粘贴 JSON 文本或拖入文件');
-  try {
-    const draft = await _pwParseRawImportText(raw, '粘贴导入配置');
-    _pwState.importDraft = draft;
-    const pv = document.getElementById('pwImportPreviewBox');
-    if (pv) pv.innerHTML = `<div class="pw-imp-preview"><strong>✓ 已识别为：${esc(draft.kindLabel)} —「${esc(draft.saveBody.name)}」</strong>${draft.highlights.slice(0, 6).map(h => `<div>• ${esc(h)}</div>`).join('')}</div>`;
-    const btn = document.getElementById('pwBtnCommitImport'); if (btn) btn.disabled = false;
-  } catch (err) { toast('解析失败：' + (err?.message || '请检查是否为有效的 JSON')); }
-}
-
-export async function pwCommitUniversalImport() {
-  if (!_pwState.importDraft?.saveBody) return;
-  try {
-    if (Array.isArray(_pwState.importDraft.bundleBodies) && _pwState.importDraft.bundleBodies.length > 1) {
-      let lastRes = null;
-      for (const body of _pwState.importDraft.bundleBodies) lastRes = await callApiJson('/api/recipes', { method: 'POST', body: JSON.stringify(body) });
-      store.recipes = lastRes?.recipes || store.recipes; globalThis.recipes = store.recipes;
-      pwCloseImportModal(); renderRecipePills(); invokeAction('renderBeginnerPresetDocks'); pwSyncProPresetBars();
-      if (_pwState.open) renderPresetWorkshop();
-      return toast(`已批量导入 ${_pwState.importDraft.bundleBodies.length} 套配置到「我的配置」`);
-    }
-    const res = await callApiJson('/api/recipes', { method: 'POST', body: JSON.stringify(_pwState.importDraft.saveBody) });
-    store.recipes = res.recipes || []; globalThis.recipes = store.recipes;
-    const rec = res.recipe; _pwState.activeSavedId = rec?.id || '';
-    pwCloseImportModal(); renderRecipePills();
-    if (_pwState.open) {
-      if (_pwState.view === 'list') renderPresetWorkshop();
-      else { _pwState.editorMode = 'edit_saved'; _pwState.editorTitle = rec?.name || ''; renderPresetWorkshop(); _pwScheduleLiveHudPreview(true); }
-      toast(`已一键导入配置卡：${rec?.name || ''}`);
-    } else if (store.mode === 'beginner') { invokeAction('pwApplyPresetToBeginner', rec?.target_task || 'video', rec.id); toast(`已一键导入并套用配置卡：${rec?.name || ''}`); }
-    else { _pwHydrateFromRecipe(rec); pwApplyAndGo(); toast(`已一键导入并套用配置卡：${rec?.name || ''}`); }
-  } catch (err) { toast('保存导入配置失败：' + (err?.message || err)); }
-}
-
-function _pwReadAndImportFile(file, opts = {}) {
-  if (typeof FileReader !== 'function') return;
-  const reader = new FileReader();
-  reader.onload = async () => {
-    const raw = String(reader.result || '').trim();
-    if (!raw) return toast('文件内容为空');
-    const cleanName = file.name.replace(/\.tela-preset\.json$|\.json$/i, '');
-    if (opts.previewInModal) {
-      const ta = document.getElementById('pwImportJsonText'); if (ta) ta.value = raw;
-      await pwParseImportTextarea();
-      return;
-    }
-    try {
-      const draft = await _pwParseRawImportText(raw, cleanName);
-      _pwState.importDraft = draft;
-      await pwCommitUniversalImport();
-    } catch (err) { toast('导入失败：' + (err?.message || '请检查是否为有效的 JSON 文件')); }
-  };
-  reader.readAsText(file, 'utf-8');
-}
-
-/* ================= APPLY TO WORKSPACE & EIGA HANDOFF ================= */
-
-function _pwSetDomVal(id, val) { const el = document.getElementById(id); if (el && val != null) el.value = String(val); }
-
-async function _pwSyncSettingsIfChanged(s) {
-  const curCfg = _pwGetStatus()?.config || {};
-  const settingsPatch = {};
-  if (s.hardware.vram_policy && s.hardware.vram_policy !== curCfg.vram_policy) settingsPatch.vram_policy = s.hardware.vram_policy;
-  if (s.hardware.video_codec && s.hardware.video_codec !== curCfg.video_codec) settingsPatch.video_codec = s.hardware.video_codec;
-  if (Object.keys(settingsPatch).length) {
-    try {
-      const updated = await callApiJson('/api/settings', { method: 'POST', body: JSON.stringify(settingsPatch) });
-      if (store.appStatus && updated?.config) store.appStatus.config = updated.config;
-    } catch {}
-  }
-}
-
-export async function pwApplyAndGo() {
-  _pwEnforceFoolproofing();
-  const compiled = _pwCompileToV2Payload();
-  const s = _pwState.slots;
-  const targetTask = compiled.target_task;
-  const keepBeginner = _pwState.returnMode === 'beginner';
-
-  await _pwSyncSettingsIfChanged(s);
-
-  const activeScene = _pwAllBuiltinTemplates().find(c => c.id === _pwState.activeSceneId);
-  const activeSaved = _pwGetRecipes().find(r => r.id === _pwState.activeSavedId);
-  const pi = pwPluginInfo(s);
-  if (state[targetTask]) {
-    state[targetTask].activePreset = {
-      id: activeSaved?.id || activeScene?.id || `workshop_${Date.now()}`,
-      name: _pwState.editorTitle || activeSaved?.name || activeScene?.title || '定制配置',
-      icon: activeScene?.icon || '⚡',
-      desc: activeSaved?.desc || activeScene?.desc || `${_pwSlotSummary('base').main} · ${_pwSlotSummary('sampling').main}`,
-      origin: activeSaved?.origin || (activeScene ? 'builtin' : 'workshop'),
-      author: activeSaved?.author || '',
-      ...compiled,
-    };
-    state[targetTask].begPlugins = { latent: pi.latentActive, pixel: pi.pixelActive };
-    if (keepBeginner) invokeAction('bwOnWorkshopApplied', targetTask);
-  }
-
-  closePresetWorkshop({ skipRestoreView: true });
-  setMode(keepBeginner ? 'beginner' : 'pro', false);
-  setTask(targetTask);
-
-  if (targetTask === 'video') {
-    if (['standard', 'multiref', 'fl2va', 'inpaint', 'extend'].includes(s.base.submode)) setVidSubmode(s.base.submode);
-    if (!keepBeginner) {
-      const matchedBuiltin = activeScene?.recipeId;
-      if (matchedBuiltin && _pwGetRecipes().some(r => r.id === matchedBuiltin)) applyRecipe(matchedBuiltin, { preserveCanvas: false });
-    }
-    _pwSetDomVal('pvCkpt', s.base.checkpoint || 'auto'); _pwSetDomVal('pvDitQuant', s.base.dit_quant || 'auto');
-    _pwSetDomVal('pvAttnQuant', s.base.attn_quant || 'auto'); _pwSetDomVal('pvVaeDec', s.base.vae_dec_quant || 'int8');
-    syncVidField('aspect', s.base.aspect || '16:9'); syncVidField('mp', s.base.mp || '0.98');
-    const secStr = String(s.base.seconds || 5);
-    if (['2.5', '3', '5', '10', '15', '20', '30', '45', '60', '90', '120'].includes(secStr)) onVidDurPreset(keepBeginner ? 'b' : 'p', secStr);
-    else syncVidField('seconds', Number(s.base.seconds || 5));
-    _pwSetDomVal('pvDwd', s.sampling.dwd_adapter || ''); refreshCompatibilitySelects();
-    const loras = _pwGetStatus()?.models?.available_loras || [];
-    const wantRef = pi.isRefLocked || s.base.prefer_role === 'ref2va';
-    const pickL = pred => (wantRef ? loras.find(l => l.role === 'ref2va' && pred(String(l.filename || '').toLowerCase())) : null)?.filename || loras.find(l => pred(String(l.filename || '').toLowerCase()))?.filename || '';
-    const rMap = { auto_lightx2v: () => (wantRef ? pickL(f => f.includes('ref2v_turbo_8step')) : '') || pickL(f => f.includes('fl2v_turbo_8step')), auto_lightx2v_4step: () => pickL(f => f.includes('4step') && (f.includes('lightx2v') || f.includes('turbo'))) || pickL(f => f.includes('fl2v_turbo_8step')), auto_anyflow2: () => pickL(f => f.includes('anyflow')), auto_pika_8step: () => pickL(f => f.includes('pika') && f.includes('8step')) || pickL(f => f.includes('pika')), auto_pika: () => pickL(f => f.includes('pika') && !f.includes('8step')) || pickL(f => f.includes('pika')) };
-    const chosenLora = rMap[s.loras.primary] ? (rMap[s.loras.primary]() || 'none') : (s.loras.primary || 'none');
-    syncVidField('lora', chosenLora, { skipAlign: true }); syncVidField('loraStr', Number(s.loras.primary_strength ?? 1.0));
-    _pwSetDomVal('pvLora2', s.loras.secondary || ''); _pwSetDomVal('pvLora2Str', Number(s.loras.secondary_strength ?? 0.8));
-    state.video.extraLoras = (s.loras.extra || []).filter(x => x && x.file).map(x => ({ ...x })); renderExtraLoras('video');
-    [['pvSampler', s.sampling.sampler || 'auto'], ['pvSteps', Number(s.sampling.steps ?? 0)], ['pvCfg', Number(s.sampling.cfg ?? 1.0)], ['pvShift', s.sampling.shift || ''], ['pvKnots', s.sampling.knots || ''], ['pvSpark', s.sampling.spark_mode || 'on'], ['pvTau', s.sampling.spark_tau ?? ''], ['pvWarm', s.sampling.spark_warmup ?? ''], ['pvMinRows', s.sampling.spark_min_rows ?? ''], ['pvRefCache', s.sampling.ref_cache || 'off'], ['pvStepCache', s.sampling.step_cache || 'off'], ['pvSpectral', s.sampling.spectral || 'off'], ['pvWinMode', s.sampling.window_mode || 'auto'], ['pvRefinerRes', s.hardware.refiner_residency || 'auto'], ['pvMetaMode', s.hardware.metadata_mode || 'embed']].forEach(([id, v]) => _pwSetDomVal(id, v));
-    state.video.spectral = s.sampling.spectral || 'off'; syncSparkReblockReuse('video', s.sampling.spark_reblock_reuse || 'on');
-    syncLatentUpscale('video', 'latentUpscaler', pi.latentActive ? pi.latentModel : 'off'); syncLatentUpscale('video', 'mode', s.upscale.latent_mode || 'split'); syncLatentUpscale('video', 'scale', Number(s.upscale.latent_scale || 2.0)); syncLatentUpscale('video', 'denoise', Number(s.upscale.latent_denoise ?? 0.45));
-    syncChainedUpscale('video', 'upscaler', pi.pixelActive ? pi.pixelModel : 'off'); syncChainedUpscale('video', 'scale', Number(s.upscale.pixel_scale || 2.0)); syncChainedUpscale('video', 'detail', Number(s.upscale.pixel_detail ?? 1.0)); syncChainedUpscale('video', 'colorFix', s.upscale.pixel_color_fix || 'lab'); syncChainedUpscale('video', 'tile', Number(s.upscale.pixel_tile || 0));
-    syncVidField('audio', s.hardware.audio_mode || 'generate'); syncControlField('video', 'controlnet', s.bonus.controlnet || 'off');
-    drawSig(); syncBeginnerRecipeSelect(); updateBeginnerSyncBanner();
-  } else if (targetTask === 'image') {
-    setImgSubmode(s.base.submode === 'inpaint' ? 'inpaint' : 'standard');
-    [['piCkpt', s.base.checkpoint || 'auto'], ['piDitQuant', s.base.dit_quant || 'auto'], ['piAttnQuant', s.base.attn_quant || 'auto'], ['piSteps', Number(s.sampling.steps || 6)], ['piCfg', Number(s.sampling.cfg ?? 1.0)], ['piSampler', s.sampling.sampler || 'auto'], ['piRefinerRes', s.hardware.refiner_residency || 'auto'], ['piMetaMode', s.hardware.metadata_mode || 'embed']].forEach(([id, v]) => _pwSetDomVal(id, v));
-    syncImgField('aspect', s.base.aspect || '9:16'); syncImgField('mp', s.base.mp || '4mp'); syncImgField('lora', s.loras.primary || 'none'); syncImgField('loraStr', Number(s.loras.primary_strength ?? 0.8));
-    syncChainedUpscale('image', 'upscaler', pi.pixelActive ? pi.pixelModel : 'off'); syncChainedUpscale('image', 'scale', Number(s.upscale.pixel_scale || 2.0)); syncChainedUpscale('image', 'detail', Number(s.upscale.pixel_detail ?? 1.0)); syncChainedUpscale('image', 'colorFix', s.upscale.pixel_color_fix || 'lab'); syncChainedUpscale('image', 'tile', Number(s.upscale.pixel_tile || 0));
-  } else {
-    state.swap.roleInputMode = s.base.role_input_mode || 'character';
-    setSwapEngine(s.base.submode || 'ref2va', { preserveCkpt: false, preserveMp: true, silent: true });
-    [['psCkpt', s.base.checkpoint || 'auto'], ['psDitQuant', s.base.dit_quant || 'auto'], ['psAttnQuant', s.base.attn_quant || 'auto'], ['psVaeDec', s.base.vae_dec_quant || 'int8'], ['psSpark', s.sampling.spark_mode || 'on'], ['psRefCache', s.sampling.ref_cache || 'off'], ['psStepCache', s.sampling.step_cache || 'off'], ['psSpectral', s.sampling.spectral || 'off'], ['psRefinerRes', s.hardware.refiner_residency || 'auto'], ['psMetaMode', s.hardware.metadata_mode || 'embed']].forEach(([id, v]) => _pwSetDomVal(id, v));
-    syncSparkReblockReuse('swap', s.sampling.spark_reblock_reuse || 'on');
-    syncSwapField('aspect', s.base.aspect || 'auto'); syncSwapField('mp', s.base.mp || '0.98'); syncSwapField('lora', s.loras.primary || 'none'); syncSwapField('loraStr', Number(s.loras.primary_strength ?? 1.0));
-    syncSwapField('pins', s.base.pins || ''); syncSwapField('keyframeUntil', s.base.keyframe_until ?? 0.9);
-    syncLatentUpscale('swap', 'latentUpscaler', pi.latentActive ? pi.latentModel : 'off'); syncChainedUpscale('swap', 'upscaler', pi.pixelActive ? pi.pixelModel : 'off'); syncChainedUpscale('swap', 'tile', Number(s.upscale.pixel_tile || 0)); syncControlField('swap', 'controlnet', s.bonus.controlnet || 'off');
-    invokeAction('renderSwapDrops'); invokeAction('bwRenderSwapGuideBanners');
-  }
-  invokeAction('renderBeginnerPresetDocks'); pwSyncProPresetBars();
-  schedulePreview(true);
-  toast(`⚡ 已套用配置到「${targetTask === 'image' ? '超清生图' : (targetTask === 'swap' ? '视频换人' : '视频生成')}」`);
-}
-
-function _pwApplyLiveTaskSlots(targetTask, s) {
-  if (targetTask === 'video') {
-    if (['standard', 'multiref', 'fl2va', 'inpaint', 'extend'].includes(s.base.submode)) setVidSubmode(s.base.submode);
-    syncVidField('aspect', s.base.aspect || '16:9'); syncVidField('mp', s.base.mp || '0.98'); syncVidField('audio', s.hardware.audio_mode || 'generate');
-  } else if (targetTask === 'swap') {
-    state.swap.roleInputMode = s.base.role_input_mode || 'character';
-    setSwapEngine(s.base.submode || 'ref2va', { preserveCkpt: true, preserveMp: true, silent: true });
-    syncSwapField('pins', s.base.pins || ''); syncSwapField('keyframeUntil', s.base.keyframe_until ?? 0.9);
-    invokeAction('renderSwapDrops'); invokeAction('bwRenderSwapGuideBanners');
-  } else if (targetTask === 'image') {
-    setImgSubmode(s.base.submode === 'inpaint' ? 'inpaint' : 'standard');
-    syncImgField('aspect', s.base.aspect || '9:16'); syncImgField('mp', s.base.mp || '4mp');
-  }
-  _pwSyncSettingsIfChanged(s);
-}
-
-function _pwSyncActivePresetsAfterSave(rec) {
-  const t = rec?.target_task || 'video';
-  if (state[t]?.activePreset?.id === rec.id) {
-    state[t].activePreset = rec;
-    _pwApplyLiveTaskSlots(t, _pwSlotsFromRecipe(rec));
-    schedulePreview(true);
-  }
-}
-
-export function pwSyncProPresetBars() {
-  ['swap', 'image'].forEach(tk => {
-    const el = document.getElementById(`proPresetBar-${tk}`);
-    if (!el) return;
-    const builtins = pwGetSceneCards(tk);
-    const customs = _pwGetRecipes().filter(r => !r.builtin && (r.target_task || 'video') === tk);
-    const curId = state[tk]?.activePreset?.id || '';
-    const optHtml = `<option value="">从配置中心快速切换...</option>` +
-      (customs.length ? `<optgroup label="我保存的配置">${customs.map(r => `<option value="saved:${esc(r.id)}"${curId === r.id ? ' selected' : ''} data-i18n-skip>${esc(r.name)}</option>`).join('')}</optgroup>` : '') +
-      `<optgroup label="官方预设">${builtins.map(c => `<option value="builtin:${esc(c.id)}"${curId === c.id ? ' selected' : ''}>${esc(c.title)}</option>`).join('')}</optgroup>`;
-    el.innerHTML = `<span class="pw-pro-bar-lbl">配置中心</span><select class="pw-pro-bar-sel" onchange="if(this.value)pwApplyPresetToPro('${tk}',this.value)">${optHtml}</select><button type="button" class="btn btn-sm" onclick="openPresetWorkshop('${tk}')">管理全部</button>`;
-  });
-}
-
-export function pwApplyPresetToPro(tk, val) {
-  const [kind, id] = String(val || '').split(':');
-  const src = kind === 'saved' ? _pwGetRecipes().find(r => r.id === id) : _pwAllBuiltinTemplates().find(c => c.id === id);
-  if (!src) return;
-  _pwState.returnMode = 'pro'; _pwHydrateFromRecipe(src);
-  _pwState.activeSavedId = kind === 'saved' ? src.id : ''; _pwState.activeSceneId = kind === 'builtin' ? src.id : '';
-  _pwState.editorTitle = src.name || src.title || '';
-  return pwApplyAndGo();
-}
-
-export function initPresetWorkshop() { _pwEnsureGlobalModals(); pwSyncProPresetBars(); }
+export function initPresetWorkshop() { _pwEnsureGlobalModals(); invokeAction('pwSyncProPresetBars'); }
 
 registerActions({
-  openPresetWorkshop, closePresetWorkshop, togglePresetWorkshop, renderPresetWorkshop, initPresetWorkshop, pwSelectSlot, pwSetListFilter, pwSetListSubFilter, pwToggleAdvFold, pwStartNewPreset, pwPickNewTask, pwBackToList, pwSyncProPresetBars, pwApplyPresetToPro,
+  openPresetWorkshop, closePresetWorkshop, togglePresetWorkshop, renderPresetWorkshop, initPresetWorkshop, pwSelectSlot, pwSetListFilter, pwSetListSubFilter, pwToggleAdvFold, pwStartNewPreset, pwPickNewTask, pwBackToList,
   pwEditPresetFromList, pwDuplicatePreset, pwUsePresetFromList, pwPickCardVariant, pwToggleCardPlugin, pwSetEditorTitle, pwQuickSaveFromEditor, pwAutoTuneForGpu, pwSetTargetTask, pwMountPart, pwEjectSlot, pwUpdateField,
-  pwAddExtraLora, pwUpdateExtraLora, pwRemoveExtraLora, pwToggleBonusDock, pwToggleBonus, pwToggleAllowVariants, pwOnPartDragStart, pwOnSlotDragOver, pwOnSlotDragLeave, pwOnSlotDrop, pwApplyPreviewFix,
-  pwOpenProCaptureModal, pwOpenSaveModal, pwCloseSaveModal, pwConfirmSavePreset, pwOpenUniversalImporter, pwCloseImportModal, pwOnModalImportDragOver, pwOnModalImportDragLeave, pwOnModalImportDrop,
-  pwParseImportTextarea, pwCommitUniversalImport, pwToggleDefaultRecipe, pwDeleteSavedRecipe, pwExportCurrentJson, pwExportRecipeById, pwExportMyBundle, pwTriggerImportPick, pwHandleImportFile, pwApplyAndGo,
+  pwAddExtraLora, pwUpdateExtraLora, pwRemoveExtraLora, pwToggleDualPass, pwUpdateDualPassField, pwAddDualPassExtraLora, pwUpdateDualPassExtraLora, pwRemoveDualPassExtraLora, pwToggleBonusDock, pwToggleBonus, pwToggleAllowVariants, pwOnPartDragStart, pwOnSlotDragOver, pwOnSlotDragLeave, pwOnSlotDrop, pwApplyPreviewFix,
+  pwOpenProCaptureModal, pwOpenSaveModal, pwCloseSaveModal, pwConfirmSavePreset, pwToggleDefaultRecipe, pwDeleteSavedRecipe,
 });

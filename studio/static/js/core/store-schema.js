@@ -59,6 +59,7 @@ export const state = {
     aspect: 'auto', mp: '0.98', customW: 736, customH: 1312, durMode: 'preview_5s', startSec: 0,
     lora: 'auto', loraStr: 1.0, extraLoras: [], customPrompt: '', sceneNote: '',
     sparkReblockReuse: 'on', spectral: 'off',
+    dualPass: { enabled: false, splitStep: 0, sampler: 'euler', sparkMode: 'off', lora: 'none', loraStrength: 1.0, extraLoras: [] },
     upscaleMode: 'off',
     upscaler: 'off', upscalerScale: 2, upscalerQuant: 'int8',
     upscalerDetail: 1.0, upscalerInterval: 15, upscalerColorFix: 'lab', upscalerTile: 0, lastUpscaler: 'relayvsr',
@@ -84,6 +85,30 @@ export const state = {
     extendPath: '', extendName: '', extendUrl: '', extendMeta: null,
     extendFrames: 0, extendAt: '', extendNoAudio: false, extendSoft: false,
     maskInvert: false, maskGrow: 0, maskFeather: 8, denoise: 0.85, diffDiffusion: 'auto', facefix: false,
+    reframeMode: 'classic', // 'classic' | 'outpaint' | 'erase'
+    reframeTargetAspect: '16:9',
+    reframeAnchorX: 0.5,
+    reframeAnchorY: 0.5,
+    reframeZoom: 1.0,
+    reframeRegions: [], // [{x0,y0,x1,y1,start_frame,end_frame}]
+    reframeMaskBlendBand: 24,
+    reframeAutoFirstFrame: true,
+    reframeFirstFramePath: '',
+    reframeFirstFrameUrl: '',
+    reframePrepPreview: null,
+    reframeFrame0Url: '',
+    reframeFrame0Meta: null,
+    reframeSceneDesc: '',
+    reframeTargetDesc: '',
+    reframeTool: 'brush', // 'brush' | 'rect' | 'eraser'
+    reframeBrushSize: 40,
+    reframeBlockifyBrush: false,
+    reframeShowGrid: true,
+    reframeRefImagePath: '',
+    reframeRefImageUrl: '',
+    reframeRefImageThumbUrl: '',
+    reframeRefImageName: '',
+    reframeFirstFramePrompt: '',
     refmods: [],
     shotsMode: 'frames', // frames | refmod
     shotsFollowFirst: true,
@@ -93,6 +118,7 @@ export const state = {
     prompt: '', aspect: '16:9', mp: '0.98', customW: 1280, customH: 736, seconds: 5, durCustomMode: false,
     audioMode: 'generate', lora: 'auto', loraStr: 1.0, extraLoras: [],
     sparkReblockReuse: 'on', spectral: 'off',
+    dualPass: { enabled: false, splitStep: 0, sampler: 'euler', sparkMode: 'off', lora: 'none', loraStrength: 1.0, extraLoras: [] },
     upscaleMode: 'off',
     upscaler: 'off', upscalerScale: 2, upscalerQuant: 'int8',
     upscalerDetail: 1.0, upscalerInterval: 15, upscalerColorFix: 'lab', upscalerTile: 0, lastUpscaler: 'relayvsr',
@@ -122,9 +148,10 @@ export const state = {
     outName: '', batchCount: 1, batchSeedMode: 'random'
   },
   upscale: {
-    inputPath: '', inputUrl: '', inputName: '', inputMediaType: '', inputMeta: null,
+    inputPath: '', inputUrl: '', inputThumbUrl: '', inputName: '', inputMediaType: '', inputMeta: null,
     upscaler: 'relayvsr', scale: 2, quant: 'int8',
     detail: 1.0, interval: 15, colorFix: 'lab', batchSize: 0, overlap: 2, tile: 0, tileOverlap: 64, noise: 1.0,
+    relayvsrChunkMode: 'auto', relayvsrChunkSec: 30, relayvsrChunkOverlap: 0,
     outName: '', batchCount: 1, batchSeedMode: 'random'
   }
 };
@@ -431,6 +458,9 @@ export const DEPRECATED_UI_ALIASES = {
     tile_overlap: 'tileOverlap',
     batch_count: 'batchCount',
     batch_seed_mode: 'batchSeedMode',
+    relayvsr_chunk_mode: 'relayvsrChunkMode',
+    relayvsr_chunk_sec: 'relayvsrChunkSec',
+    relayvsr_chunk_overlap_frames: 'relayvsrChunkOverlap',
   },
 };
 

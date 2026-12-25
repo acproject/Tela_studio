@@ -45,6 +45,7 @@ import {
   renderInpaintDrops,
   renderUpscaleDrops,
   setImgSubmode,
+  setUpscaleInput,
   syncImgField,
   syncInpaintField,
   syncUpscaleField,
@@ -52,8 +53,11 @@ import {
 import {
   _findSameFamilyLoraForRole,
   _shotBaseName,
+  applyDualPassReplayParams,
+  syncActivePresetFromReplay,
   drawSig,
   onVidDurPreset,
+  renderShotsGlobalRefs,
   renderSwapDrops,
   renderSwapExtraList,
   renderVidDrops,
@@ -69,6 +73,7 @@ import {
   syncVidField,
   updateBeginnerSyncBanner,
 } from '../workspaces/video-swap.js';
+import { applyReframeReplayParams } from '../workspaces/video-reframe.js';
 
 function _sgGetI18n() {
   return typeof I18n !== 'undefined' ? I18n : globalThis.I18n;
@@ -100,7 +105,13 @@ function _sgApplyLatentUpscaleParams(kind, px, p) {
   const s2El = document.getElementById(px + 'LuS2');
   if (s2El) s2El.value = (p.latent_upscaler_s2 && Number(p.latent_upscaler_s2) > 0) ? p.latent_upscaler_s2 : '';
   syncLatentUpscale(kind, 's2', p.latent_upscaler_s2 || 0);
+  const spSigVal = p.latent_upscaler_split_sigma ?? '';
+  const spSigEl = document.getElementById(px + 'LuSplitSigma');
+  if (spSigEl) spSigEl.value = spSigVal;
+  syncLatentUpscale(kind, 'splitSigma', spSigVal);
   syncLatentUpscale(kind, 'denoise', p.latent_upscaler_denoise ?? 0.45);
+  syncLatentUpscale(kind, 'scaleSel', p.latent_upscaler_size ? 'custom' : (p.latent_upscaler_scale ?? 2));
+  syncLatentUpscale(kind, 'size', p.latent_upscaler_size || '');
   const luSteps = [1, 2].includes(Number(p.latent_upscaler_steps)) ? Number(p.latent_upscaler_steps) : 0;
   const stEl = document.getElementById(px + 'LuSteps');
   if (stEl) stEl.value = String(luSteps);
@@ -624,14 +635,14 @@ export function renderActiveStage() {
   const it = activeStageItem;
   if (task === 'swap') {
     const has = !!(it && it.kind === 'swap');
-    ['stSwapMedia', 'stSwapDl', 'stSwapLastFrame', 'stSwapToUp', 'stSwapClear'].forEach(id => document.getElementById(id)?.classList.toggle('hidden', !has));
+    ['stSwapMedia', 'stSwapDl', 'stSwapReveal', 'stSwapLastFrame', 'stSwapToUp', 'stSwapClear'].forEach(id => document.getElementById(id)?.classList.toggle('hidden', !has));
     document.getElementById('stSwapEmpty')?.classList.toggle('hidden', has);
     document.getElementById('stSwapReuse')?.classList.toggle('hidden', !(has && it.meta?.params));
     if (has) {
       const seedTag = (it.meta?.seed != null && Number(it.meta.seed) >= 0) ? `seed=${it.meta.seed}` : '';
       const durTag = it.meta?.duration ? `${it.meta.duration}s` : '';
       document.getElementById('stSwapMeta').textContent = [it.meta?.size || '', durTag, seedTag, it.elapsed_text || '', it.time_str || ''].filter(Boolean).join(' · ');
-      document.getElementById('stSwapDl').href = it.url;
+      const dlEl = document.getElementById('stSwapDl'); if (dlEl && dlEl.tagName === 'A') dlEl.href = it.url;
       const activeMode = _activeSwapCompareMode();
       const [activeOutId, activeOrigId] = _swapPaneIds(activeMode);
       const outEl = document.getElementById(activeOutId);
@@ -648,14 +659,14 @@ export function renderActiveStage() {
     renderStageParamsFold('swap', has ? it : null);
   } else if (task === 'video') {
     const has = !!(it && it.kind === 'video');
-    ['stVidMedia', 'stVidDl', 'stVidLastFrame', 'stVidToUp', 'stVidClear'].forEach(id => document.getElementById(id)?.classList.toggle('hidden', !has));
+    ['stVidMedia', 'stVidDl', 'stVidReveal', 'stVidLastFrame', 'stVidToUp', 'stVidClear'].forEach(id => document.getElementById(id)?.classList.toggle('hidden', !has));
     document.getElementById('stVidEmpty')?.classList.toggle('hidden', has);
     document.getElementById('stVidReuse')?.classList.toggle('hidden', !(has && it.meta?.params));
     const mv = document.getElementById('vidMainOut');
     if (has) {
       const seedTag = (it.meta?.seed != null && Number(it.meta.seed) >= 0) ? `seed=${it.meta.seed}` : '';
       document.getElementById('stVidMeta').textContent = [it.meta?.size || '', it.meta?.seconds ? `${it.meta.seconds}s` : '', seedTag, it.elapsed_text || '', it.size_mb ? `${it.size_mb}MB` : ''].filter(Boolean).join(' · ');
-      document.getElementById('stVidDl').href = it.url;
+      const dlEl = document.getElementById('stVidDl'); if (dlEl && dlEl.tagName === 'A') dlEl.href = it.url;
       if (mv) {
         mv.src = it.url;
         try { mv.pause(); } catch {}
@@ -666,13 +677,13 @@ export function renderActiveStage() {
     renderStageParamsFold('video', has ? it : null);
   } else if (task === 'upscale') {
     const has = !!(it && it.kind === 'upscale');
-    ['stUpMedia', 'stUpDl', 'stUpAgain', 'stUpClear'].forEach(id => document.getElementById(id)?.classList.toggle('hidden', !has));
+    ['stUpMedia', 'stUpDl', 'stUpReveal', 'stUpAgain', 'stUpClear'].forEach(id => document.getElementById(id)?.classList.toggle('hidden', !has));
     document.getElementById('stUpEmpty')?.classList.toggle('hidden', has);
     document.getElementById('stUpReuse')?.classList.toggle('hidden', !(has && it.meta?.params));
     if (has) {
       const seedTag = (it.meta?.seed != null && Number(it.meta.seed) >= 0) ? `seed=${it.meta.seed}` : '';
       document.getElementById('stUpMeta').textContent = [it.meta?.upscaler_family || '超分', `${it.meta?.scale || 2}×`, it.meta?.size || '', seedTag, it.elapsed_text || '', it.size_mb ? `${it.size_mb}MB` : ''].filter(Boolean).join(' · ');
-      document.getElementById('stUpDl').href = it.url;
+      const dlEl = document.getElementById('stUpDl'); if (dlEl && dlEl.tagName === 'A') dlEl.href = it.url;
     }
     applyUpscaleStageMode(has ? it : null);
     renderStageParamsFold('upscale', has ? it : null);
@@ -680,26 +691,79 @@ export function renderActiveStage() {
     const has = !!(it && it.kind === 'image');
     document.getElementById('stImgEmpty')?.classList.toggle('hidden', has);
     document.getElementById('stImgMedia')?.classList.toggle('hidden', !has);
-    ['stImgToSwap', 'stImgToVid', 'stImgToUp', 'stImgClear', 'stImgDl'].forEach(id => document.getElementById(id)?.classList.toggle('hidden', !has));
+    ['stImgToSwap', 'stImgToVid', 'stImgToUp', 'stImgClear', 'stImgDl', 'stImgReveal'].forEach(id => document.getElementById(id)?.classList.toggle('hidden', !has));
     document.getElementById('stImgReuse')?.classList.toggle('hidden', !(has && it.meta?.params));
     if (has) {
       const seedTag = (it.meta?.seed != null && Number(it.meta.seed) >= 0) ? `seed=${it.meta.seed}` : '';
       document.getElementById('stImgMeta').textContent = [it.meta?.size || '', it.meta?.used_h3_image_dit ? 'H3-Image' : '单帧', seedTag, it.elapsed_text || '', it.size_mb ? `${it.size_mb}MB` : ''].filter(Boolean).join(' · ');
-      document.getElementById('stImgDl').href = it.url;
+      const dlEl = document.getElementById('stImgDl'); if (dlEl && dlEl.tagName === 'A') dlEl.href = it.url;
       document.getElementById('imgMainOut').src = it.url;
     }
     renderStageParamsFold('image', has ? it : null);
   }
 }
 
+export async function saveAsMediaItem(opts = {}) {
+  const kind = String(opts.kind || '').trim();
+  const rel = String(opts.rel || '').trim();
+  const url = String(opts.url || '').trim();
+  const default_name = String(opts.default_name || opts.name || '').trim();
+  if (!url && !rel) return toast('请先选择要保存的成片');
+  try {
+    const res = await callApiJson('/api/media/save-as', {
+      method: 'POST',
+      body: JSON.stringify({ kind, rel, url, default_name }),
+    });
+    if (res?.fallback_download && res?.download_url) {
+      const a = document.createElement('a');
+      a.href = res.download_url;
+      if (res.name || default_name) a.download = res.name || default_name;
+      document.body?.appendChild?.(a);
+      a.click?.();
+      a.remove?.();
+      return toast(`已开始下载：${res.name || default_name}`);
+    }
+    if (res?.canceled) return;
+    if (res?.path) toast(`已另存为：${res.path}`);
+  } catch (err) {
+    toast(err?.message || '另存为失败');
+  }
+}
+
+export function saveAsActiveStage() {
+  if (!activeStageItem || (!activeStageItem.url && !activeStageItem.rel)) return toast('请先选择一个已生成的成片');
+  return saveAsMediaItem({
+    kind: activeStageItem.kind,
+    rel: activeStageItem.rel,
+    url: activeStageItem.url,
+    name: activeStageItem.name,
+  });
+}
+
+export async function revealActiveStageFile() {
+  if (!activeStageItem || (!activeStageItem.url && !activeStageItem.rel)) return toast('请先选择一个已生成的成片');
+  try {
+    const res = await callApiJson('/api/media/reveal', {
+      method: 'POST',
+      body: JSON.stringify({ kind: activeStageItem.kind, rel: activeStageItem.rel, url: activeStageItem.url }),
+    });
+    if (res?.path) toast(`已定位文件：${res.path}`);
+  } catch (err) {
+    toast(err?.message || '定位文件失败');
+  }
+}
+
 export function handoffActiveToUpscale() {
   if (!activeStageItem || !activeStageItem.path) return toast('请先选择一个已生成的成片');
-  state.upscale.inputPath = activeStageItem.path;
-  state.upscale.inputUrl = activeStageItem.url;
-  state.upscale.inputName = activeStageItem.name || _shotBaseName(activeStageItem.path);
-  state.upscale.inputMediaType = /\.(png|jpe?g|webp)$/i.test(state.upscale.inputName) ? 'image' : 'video';
-  state.upscale.inputMeta = (activeStageItem.width && activeStageItem.height) ? { width: activeStageItem.width, height: activeStageItem.height } : null;
-  renderUpscaleDrops();
+  const name = activeStageItem.name || _shotBaseName(activeStageItem.path);
+  setUpscaleInput({
+    path: activeStageItem.path,
+    url: activeStageItem.url || '',
+    thumbUrl: activeStageItem.thumb_url || '',
+    name,
+    mediaType: /\.(png|jpe?g|webp)$/i.test(name) ? 'image' : 'video',
+    meta: (activeStageItem.width && activeStageItem.height) ? { width: activeStageItem.width, height: activeStageItem.height } : null,
+  });
   setTask('upscale');
   toast('已载入至「高清超分」，可立即开始 2×/4× 超分');
 }
@@ -846,17 +910,30 @@ export function handoffImage(dest) {
     if (store.mode === 'beginner') invokeAction('bwOnSwapMediaHandoff');
     toast('已将此图直接设为「视频换人」角色图');
   } else {
-    state.video.singlePath = activeStageItem.path;
-    state.video.singleUrl = activeStageItem.url;
-    state.video.singleName = activeStageItem.name;
-    state.video.singleMeta = (activeStageItem.width && activeStageItem.height)
+    const frameMeta = (activeStageItem.width && activeStageItem.height)
       ? { probed: true, width: activeStageItem.width, height: activeStageItem.height, suggested_aspect: activeStageItem.aspect }
       : null;
-    setVidSubmode('standard');
+    state.video.firstPath = activeStageItem.path;
+    state.video.firstUrl = activeStageItem.url;
+    state.video.firstName = activeStageItem.name;
+    state.video.firstMeta = frameMeta;
+    state.video.lastPath = ''; state.video.lastUrl = ''; state.video.lastName = ''; state.video.lastMeta = null;
+    state.video.singlePath = ''; state.video.singleUrl = ''; state.video.singleName = ''; state.video.singleMeta = null;
+    setVidSubmode('fl2va');
     renderVidDrops();
     setTask('video');
-    applySuggestedMediaAspect('video', state.video.singleMeta, activeStageItem.url);
-    if (store.mode === 'beginner') invokeAction('bwOnVideoMediaHandoff', 'standard');
+    applySuggestedMediaAspect('video', frameMeta, activeStageItem.url);
+    if (store.mode === 'beginner') {
+      invokeAction('bwOnLastFrameMounted', {
+        path: activeStageItem.path,
+        url: activeStageItem.url,
+        name: activeStageItem.name,
+        width: activeStageItem.width,
+        height: activeStageItem.height,
+        source: 'image_handoff',
+      });
+    }
+    invokeAction('schedulePreview', true);
     toast('已将此图直接设为「视频生成」首帧图');
   }
 }
@@ -893,12 +970,16 @@ export function applyMetaParamsToWorkspace(kind, rawParams) {
 
   if (kind === 'upscale') {
     const prevUpPath = state.upscale.inputPath;
-    state.upscale.inputPath = p.input_path || '';
-    state.upscale.inputName = _shotBaseName(p.input_path);
-    state.upscale.inputUrl = _restoreUploadUrl(p.input_path);
-    state.upscale.inputMediaType = p.input_path ? _guessMediaType(p.input_path) : '';
-    if (p.input_path !== prevUpPath) state.upscale.inputMeta = null;
-    renderUpscaleDrops();
+    const nextUpPath = p.input_path || '';
+    const nextUpUrl = _restoreUploadUrl(nextUpPath);
+    setUpscaleInput({
+      path: nextUpPath,
+      url: nextUpUrl,
+      thumbUrl: nextUpPath && nextUpPath === prevUpPath ? state.upscale.inputThumbUrl : '',
+      name: _shotBaseName(nextUpPath),
+      mediaType: nextUpPath ? _guessMediaType(nextUpPath) : '',
+      meta: nextUpPath && nextUpPath === prevUpPath ? state.upscale.inputMeta : null,
+    });
     if (p.upscaler) syncUpscaleField('upscaler', p.upscaler);
     if (p.scale != null) syncUpscaleField('scale', p.scale);
     if (p.quant) syncUpscaleField('quant', p.quant);
@@ -910,87 +991,110 @@ export function applyMetaParamsToWorkspace(kind, rawParams) {
     if (p.tile != null) syncUpscaleField('tile', p.tile);
     if (p.tile_overlap != null) syncUpscaleField('tileOverlap', p.tile_overlap);
     if (p.noise != null) syncUpscaleField('noise', p.noise);
-    if (p.crf != null && document.getElementById('puCrf')) document.getElementById('puCrf').value = p.crf;
+    syncUpscaleField('relayvsrChunkMode', p.relayvsr_chunk_mode ?? 'auto');
+    syncUpscaleField('relayvsrChunkSec', p.relayvsr_chunk_sec ?? 30);
+    syncUpscaleField('relayvsrChunkOverlap', p.relayvsr_chunk_overlap_frames ?? 0);
+    if (document.getElementById('puCrf')) document.getElementById('puCrf').value = p.crf ?? 16;
     _sgSetIfOpt('puPixFmt', p.pix_fmt || 'yuv420p', 'yuv420p');
-    if (p.seed != null && document.getElementById('puSeed')) document.getElementById('puSeed').value = p.seed;
-    if (p.extra_args != null && document.getElementById('puExtra')) document.getElementById('puExtra').value = p.extra_args;
+    if (document.getElementById('puSeed')) document.getElementById('puSeed').value = p.seed ?? -1;
+    if (document.getElementById('puExtra')) document.getElementById('puExtra').value = p.extra_args ?? '';
     invokeAction('schedulePreview', true);
     return;
   }
 
   if (kind === 'video') {
+    const allowedSubs = ['standard', 'multiref', 'fl2va', 'inpaint', 'shots', 'extend', 'dub'];
+    const targetSub = allowedSubs.includes(p.video_submode)
+      ? p.video_submode
+      : (p.dub_video ? 'dub' : (p.extend_clip ? 'extend' : (p.canvas_path && !p.ref_image ? 'inpaint' : 'standard')));
     const prevS = state.video.singlePath;
     state.video.singlePath = p.ref_image || '';
     state.video.singleName = _shotBaseName(p.ref_image);
     state.video.singleUrl = p.ref_image ? ((p.ref_image === prevS && state.video.singleUrl) ? state.video.singleUrl : _restoreUploadUrl(p.ref_image)) : '';
-    state.video.multiItems = Array.isArray(p.ref_items)
+    if (p.ref_image !== prevS) state.video.singleThumbUrl = '';
+    const parsedRefs = Array.isArray(p.ref_items)
       ? p.ref_items.filter(Boolean).map(rp => {
           const parsed = _parseRefItemModifiers(rp);
           const cleanPath = parsed.path;
           const url = _restoreUploadUrl(cleanPath);
+          const mType = _guessMediaType(cleanPath);
           return {
             path: cleanPath,
             url,
-            thumbUrl: buildThumbUrl(url, '', 360),
+            thumbUrl: mType === 'audio' ? '' : buildThumbUrl(url, '', 360),
             name: _shotBaseName(cleanPath),
-            media_type: _guessMediaType(cleanPath),
+            media_type: mType,
             sizeMode: parsed.sizeMode,
             promptOnly: parsed.promptOnly,
           };
         }).filter(it => it.path)
       : [];
+    state.video.shotsRefs = targetSub === 'shots' ? parsedRefs : [];
+    state.video.multiItems = targetSub === 'multiref' ? parsedRefs : [];
     renderVidMultiList();
+    renderShotsGlobalRefs();
     const prevC = state.video.canvasPath;
     state.video.canvasPath = p.canvas_path || '';
     state.video.canvasName = _shotBaseName(p.canvas_path);
     state.video.canvasUrl = p.canvas_path ? ((p.canvas_path === prevC && state.video.canvasUrl) ? state.video.canvasUrl : _restoreUploadUrl(p.canvas_path)) : '';
+    if (p.canvas_path !== prevC) state.video.canvasThumbUrl = '';
     const prevM = state.video.maskPath;
     state.video.maskPath = p.mask_path || '';
     state.video.maskName = _shotBaseName(p.mask_path);
     state.video.maskUrl = p.mask_path ? ((p.mask_path === prevM && state.video.maskUrl) ? state.video.maskUrl : _restoreUploadUrl(p.mask_path)) : '';
+    if (p.mask_path !== prevM) state.video.maskThumbUrl = '';
     const prevDub = state.video.dubPath;
     state.video.dubPath = p.dub_video || '';
     state.video.dubName = _shotBaseName(p.dub_video);
     state.video.dubUrl = p.dub_video ? ((p.dub_video === prevDub && state.video.dubUrl) ? state.video.dubUrl : _restoreUploadUrl(p.dub_video)) : '';
-    if (p.dub_video !== prevDub) state.video.dubMeta = null;
+    if (p.dub_video !== prevDub) { state.video.dubMeta = null; state.video.dubThumbUrl = ''; }
     const prevExt = state.video.extendPath;
     state.video.extendPath = p.extend_clip || '';
     state.video.extendName = _shotBaseName(p.extend_clip);
     state.video.extendUrl = p.extend_clip ? ((p.extend_clip === prevExt && state.video.extendUrl) ? state.video.extendUrl : _restoreUploadUrl(p.extend_clip)) : '';
-    if (p.extend_clip !== prevExt) state.video.extendMeta = null;
+    if (p.extend_clip !== prevExt) { state.video.extendMeta = null; state.video.extendThumbUrl = ''; }
     state.video.audioPath = p.audio_file || '';
     state.video.audioName = _shotBaseName(p.audio_file);
     const pvAudBtn = document.getElementById('pvAudioBtn');
     if (pvAudBtn) pvAudBtn.textContent = state.video.audioName || '选择外部音频文件';
-    if (p.first_frame != null) {
-      const prevF = state.video.firstPath;
-      state.video.firstPath = p.first_frame || '';
-      state.video.firstName = _shotBaseName(p.first_frame);
-      state.video.firstUrl = p.first_frame ? ((p.first_frame === prevF && state.video.firstUrl) ? state.video.firstUrl : _restoreUploadUrl(p.first_frame)) : '';
-    }
-    if (p.last_frame != null) {
-      const prevL = state.video.lastPath;
-      state.video.lastPath = p.last_frame || '';
-      state.video.lastName = _shotBaseName(p.last_frame);
-      state.video.lastUrl = p.last_frame ? ((p.last_frame === prevL && state.video.lastUrl) ? state.video.lastUrl : _restoreUploadUrl(p.last_frame)) : '';
-    }
+    const prevF = state.video.firstPath;
+    const nextF = p.first_frame || '';
+    state.video.firstPath = nextF;
+    state.video.firstName = _shotBaseName(nextF);
+    state.video.firstUrl = nextF ? ((nextF === prevF && state.video.firstUrl) ? state.video.firstUrl : _restoreUploadUrl(nextF)) : '';
+    if (nextF !== prevF) { state.video.firstThumbUrl = ''; state.video.firstMeta = null; }
+    const prevL = state.video.lastPath;
+    const nextL = p.last_frame || '';
+    state.video.lastPath = nextL;
+    state.video.lastName = _shotBaseName(nextL);
+    state.video.lastUrl = nextL ? ((nextL === prevL && state.video.lastUrl) ? state.video.lastUrl : _restoreUploadUrl(nextL)) : '';
+    if (nextL !== prevL) { state.video.lastThumbUrl = ''; state.video.lastMeta = null; }
     if (p.video_submode != null || p.ref_image != null || p.canvas_path != null || p.dub_video != null || p.extend_clip != null) {
-      const allowedSubs = ['standard', 'multiref', 'fl2va', 'inpaint', 'shots', 'extend', 'dub'];
-      const sub = allowedSubs.includes(p.video_submode) ? p.video_submode : (p.dub_video ? 'dub' : (p.extend_clip ? 'extend' : 'standard'));
-      setVidSubmode(sub);
+      setVidSubmode(targetSub);
     }
+    applyReframeReplayParams(p, _restoreUploadUrl, { canvasChanged: (p.canvas_path || '') !== prevC });
     syncExtendField('frames', p.extend_frames ?? p.extendFrames ?? 0);
     syncExtendField('at', p.extend_at ?? p.extendAt ?? '');
     syncExtendField('noAudio', !!(p.extend_no_audio ?? p.extendNoAudio));
     syncExtendField('soft', !!(p.extend_soft ?? p.extendSoft));
     if (Array.isArray(p.shots) && p.shots.length) {
-      state.video.shots = p.shots.map(s => ({
-        ...s,
-        first_name: s.first_name || _shotBaseName(s.first_frame),
-        last_name: s.last_name || _shotBaseName(s.last_frame),
-        first_url: s.first_url || _restoreUploadUrl(s.first_frame),
-        last_url: s.last_url || _restoreUploadUrl(s.last_frame),
-      }));
+      state.video.shots = p.shots.map(s => {
+        const rawShotRefs = Array.isArray(s.ref) ? s.ref.filter(Boolean) : (typeof s.ref === 'string' && s.ref.trim() ? [s.ref.trim()] : []);
+        const refMeta = Array.isArray(s.refMeta) && s.refMeta.length
+          ? s.refMeta.map(m => ({ ...m }))
+          : rawShotRefs.map(rf => {
+              const cp = _parseRefItemModifiers(rf).path;
+              return { path: rf, url: _restoreUploadUrl(cp), name: _shotBaseName(cp) };
+            });
+        return {
+          ...s,
+          ...(rawShotRefs.length ? { ref: rawShotRefs, refMeta } : {}),
+          first_name: s.first_name || _shotBaseName(s.first_frame),
+          last_name: s.last_name || _shotBaseName(s.last_frame),
+          first_url: s.first_url || _restoreUploadUrl(s.first_frame),
+          last_url: s.last_url || _restoreUploadUrl(s.last_frame),
+        };
+      });
       const hasRm = state.video.shots.some(s => (Array.isArray(s.refmod) && s.refmod.length) || (typeof s.refmod === 'string' && s.refmod.trim()));
       setShotsMode(hasRm ? 'refmod' : 'frames', { silent: true });
     }
@@ -1073,12 +1177,19 @@ export function applyMetaParamsToWorkspace(kind, rawParams) {
     if (p.seed != null) document.getElementById('pvSeed').value = p.seed;
     _sgApplyChainedUpscaleParams('video', p, true);
     _sgApplyLatentUpscaleParams('video', 'pv', p);
+    applyDualPassReplayParams('video', p);
     syncSparkReblockReuse('video', p.spark_reblock_reuse || 'on');
     state.video.dials = Array.isArray(p.dials) ? p.dials.map(x => ({ ...x })) : [];
     renderDialList('video');
+    state.video.controlMedia = p.control_media || '';
+    state.video.controlName = _shotBaseName(p.control_media);
+    syncControlField('video', 'strength', p.controlnet_strength ?? 1.0);
+    syncControlField('video', 'start', p.controlnet_start ?? 0.0);
+    syncControlField('video', 'end', p.controlnet_end ?? 1.0);
     syncControlField('video', 'controlnet', p.controlnet || 'off');
     _sgApplyV0521Fields('pv', p);
     if (p.extra_args != null) document.getElementById('pvExtra').value = p.extra_args;
+    syncActivePresetFromReplay('video', p);
     activeRecipeId = '';
     state.video.proCustomized = true;
     invokeAction('renderRecipePills');
@@ -1151,6 +1262,7 @@ export function applyMetaParamsToWorkspace(kind, rawParams) {
     syncImgField('colorMatch', p.color_match || 'off');
     _sgApplyV0521Fields('pi', p);
     if (p.extra_args != null) document.getElementById('piExtra').value = p.extra_args;
+    syncActivePresetFromReplay('image', p);
     syncAllSearchSelects();
     invokeAction('schedulePreview', true);
     return;
@@ -1256,12 +1368,19 @@ export function applyMetaParamsToWorkspace(kind, rawParams) {
   _sgSetIfOpt('psCudaGraph', p.cuda_graph || 'auto', 'auto');
   _sgApplyChainedUpscaleParams('swap', p, true);
   _sgApplyLatentUpscaleParams('swap', 'ps', p);
+  applyDualPassReplayParams('swap', p);
   syncSparkReblockReuse('swap', p.spark_reblock_reuse || 'on');
   state.swap.dials = Array.isArray(p.dials) ? p.dials.map(x => ({ ...x })) : [];
   renderDialList('swap');
+  state.swap.controlMedia = p.control_media || '';
+  state.swap.controlName = _shotBaseName(p.control_media);
+  syncControlField('swap', 'strength', p.controlnet_strength ?? 1.0);
+  syncControlField('swap', 'start', p.controlnet_start ?? 0.0);
+  syncControlField('swap', 'end', p.controlnet_end ?? 1.0);
   syncControlField('swap', 'controlnet', p.controlnet || 'off');
   _sgApplyV0521Fields('ps', p);
   if (p.extra_args != null) document.getElementById('psExtra').value = p.extra_args;
+  syncActivePresetFromReplay('swap', p);
   syncAllSearchSelects();
   invokeAction('schedulePreview', true);
 }
@@ -1660,7 +1779,7 @@ registerActions({
   loadGallery, refreshGallerySafe, syncGalleryForCompletedTask, selectGalleryItem, syncGalleryActiveCard,
   isStagePreviewCollapsed, isGalleryCollapsed, applyStageGalleryCollapseState, toggleStagePreviewCollapse, toggleGalleryCollapse,
   toggleGalleryStarFilter, toggleGalleryStar, toggleStagePromptExpand, copyStagePrompt, renderStageParamsFold, _formatElapsedCompact,
-  pauseAllStageVideos, releaseStageVideos, clearActiveStage, renderActiveStage, handoffActiveToUpscale,
+  pauseAllStageVideos, releaseStageVideos, clearActiveStage, renderActiveStage, saveAsMediaItem, saveAsActiveStage, revealActiveStageFile, handoffActiveToUpscale,
   selectGalleryByName, setGalPage, renderGallery, deleteGallery, extractLastFrameToVideo,
   handoffImage, reuseActiveStageMeta, applyMetaParamsToWorkspace, toggleSwapPip,
   toggleSwapFullscreen, initSwapSeekSync, setSwapStage, updateXrayOpacity,

@@ -146,10 +146,10 @@ def _doc(ver: str = "0.5.24", **overrides) -> dict:
 
 class VersionAndCapabilitiesV054Tests(unittest.TestCase):
     def test_version_constants_and_0523_0524_capabilities_matrix(self):
-        self.assertEqual(studio_app.STUDIO_VERSION, "0.5.7")
-        self.assertEqual(core_context.STUDIO_VERSION, "0.5.7")
-        self.assertEqual(studio_app.BEST_TELA_VERSION, "0.5.25")
-        self.assertEqual(core_context.BEST_TELA_VERSION, "0.5.25")
+        self.assertEqual(studio_app.STUDIO_VERSION, "0.5.9")
+        self.assertEqual(core_context.STUDIO_VERSION, "0.5.9")
+        self.assertEqual(studio_app.BEST_TELA_VERSION, "0.5.26")
+        self.assertEqual(core_context.BEST_TELA_VERSION, "0.5.26")
 
         caps_22 = hardware_doctor.compute_tela_capabilities("0.5.22", probe_cli=False)
         caps_23 = hardware_doctor.compute_tela_capabilities("0.5.23", probe_cli=False)

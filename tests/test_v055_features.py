@@ -138,8 +138,8 @@ def _has_metadata_flag(tokens: list[str], value: str) -> bool:
 
 class VersionV055Tests(unittest.TestCase):
     def test_studio_version_is_055(self):
-        self.assertEqual(studio_app.STUDIO_VERSION, "0.5.7")
-        self.assertEqual(core_context.STUDIO_VERSION, "0.5.7")
+        self.assertEqual(studio_app.STUDIO_VERSION, "0.5.9")
+        self.assertEqual(core_context.STUDIO_VERSION, "0.5.9")
 
 
 class WindowsFfmpegAutoSidecarTests(unittest.TestCase):
@@ -451,6 +451,7 @@ class WindowsFfmpegAutoSidecarTests(unittest.TestCase):
                 patch.object(studio_app, "enforce_task_integrity_or_raise", return_value=None),
                 patch.object(studio_app, "TASKS", _FakeTasks()),
                 patch.object(studio_app, "_tela_runtime_env", return_value={}),
+                patch.object(generation_runner, "_verify_stage2_output_media", return_value=("verified", "")),
             ):
                 rc = generation_runner._execute_planned_tela_cmds(
                     plan,

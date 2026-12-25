@@ -375,8 +375,8 @@ class ModelRegistryV0520Tests(unittest.TestCase):
 
 class CapabilitiesTuringAndDoctorV0520Tests(unittest.TestCase):
     def test_capabilities_version_matrix_and_turing_support(self):
-        self.assertEqual(studio_app.STUDIO_VERSION, "0.5.7")
-        self.assertEqual(studio_app.BEST_TELA_VERSION, "0.5.25")
+        self.assertEqual(studio_app.STUDIO_VERSION, "0.5.9")
+        self.assertEqual(studio_app.BEST_TELA_VERSION, "0.5.26")
 
         caps_19 = studio_app.compute_tela_capabilities("0.5.19", probe_cli=False)
         caps_20 = studio_app.compute_tela_capabilities("0.5.20", probe_cli=False)
@@ -814,7 +814,8 @@ class UpscalerShotsAndLatentUpscalerTests(unittest.TestCase):
             with patch.object(studio_app, "OUTPUT_DIR", mock_out_dir), \
                  patch.object(studio_app, "_refresh_doc_if_queued_stale", return_value=doc20), \
                  patch.object(studio_app, "_tela_runtime_env", return_value={}), \
-                 patch.object(studio_app.TASKS, "run_cmd", side_effect=fake_run_cmd):
+                 patch.object(studio_app.TASKS, "run_cmd", side_effect=fake_run_cmd), \
+                 patch("studio.services.generation_runner._verify_stage2_output_media", return_value=("verified", "")):
                 res_vid = studio_app._worker_gen_video(req, cfg, doc20)
 
             self.assertEqual(len(recorded_cmds), 2, recorded_cmds)

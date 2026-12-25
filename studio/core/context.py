@@ -24,9 +24,9 @@ def _read_app_version_const(name: str, fallback: str) -> str:
     return fallback
 
 
-STUDIO_VERSION = _read_app_version_const("STUDIO_VERSION", "0.5.7")
+STUDIO_VERSION = _read_app_version_const("STUDIO_VERSION", "0.5.9")
 RECOMMENDED_TELA_VERSION = _read_app_version_const("RECOMMENDED_TELA_VERSION", "0.5.1")
-BEST_TELA_VERSION = _read_app_version_const("BEST_TELA_VERSION", "0.5.25")
+BEST_TELA_VERSION = _read_app_version_const("BEST_TELA_VERSION", "0.5.26")
 
 
 RUNTIME_SINGLETONS: dict[str, Any] = {}
@@ -330,7 +330,39 @@ _EXIT_CODE_OVERRIDE: int = 0
 STUDIO_DIR = DEFAULT_CONTEXT.STUDIO_DIR
 STUDIO_STATE_DIR = DEFAULT_CONTEXT.CONFIG_FILE.parent
 ROOT_DIR = DEFAULT_CONTEXT.ROOT_DIR
+def apply_tela_bin_dir(
+    raw_dir: str | Path | None = None,
+    *,
+    root_dir: Path | None = None,
+) -> tuple[Path, Path]:
+    """Updates active TELA_BIN_DIR and TELA_EXE without altering default BIN_DIR (FFmpeg)."""
+    ctx = globals().get("DEFAULT_CONTEXT")
+    r_dir = Path(root_dir) if root_dir is not None else Path(app_attr("ROOT_DIR", ctx.ROOT_DIR if ctx else Path(__file__).resolve().parents[2]))
+    default_bin = ctx.BIN_DIR if ctx else (r_dir / "bin")
+    cleaned = str(raw_dir or "").strip().strip('"')
+    if not cleaned:
+        target_bin = default_bin
+    else:
+        cand = Path(cleaned)
+        if cand.is_file() and cand.name.lower() in ("tela.exe", "tela"):
+            target_bin = cand.parent
+        else:
+            target_bin = cand
+    eff_exe = resolve_tela_executable(root_dir=r_dir, bin_dir=target_bin)
+    globals()["TELA_BIN_DIR"] = target_bin
+    globals()["TELA_EXE"] = eff_exe
+    register_runtime_singletons(TELA_BIN_DIR=target_bin, TELA_EXE=eff_exe)
+    for mod_name in ("studio.app", "__main__"):
+        mod = sys.modules.get(mod_name)
+        if mod is not None and (mod_name == "studio.app" or hasattr(mod, "STUDIO_VERSION")):
+            setattr(mod, "TELA_BIN_DIR", target_bin)
+            setattr(mod, "TELA_EXE", eff_exe)
+    ensure_tela_library_path(tela_exe=eff_exe, bin_dir=target_bin, root_dir=r_dir)
+    return target_bin, eff_exe
+
+
 BIN_DIR = DEFAULT_CONTEXT.BIN_DIR
+TELA_BIN_DIR = DEFAULT_CONTEXT.BIN_DIR
 TELA_EXE = DEFAULT_CONTEXT.TELA_EXE
 OUTPUT_DIR = DEFAULT_CONTEXT.OUTPUT_DIR
 UPLOAD_DIR = DEFAULT_CONTEXT.UPLOAD_DIR
@@ -376,6 +408,7 @@ __all__ = [
     "STUDIO_VERSION",
     "StudioContext",
     "TASK_HISTORY_FILE",
+    "TELA_BIN_DIR",
     "TELA_EXE",
     "UPLOAD_DIR",
     "_EXIT_CODE_OVERRIDE",
@@ -385,6 +418,7 @@ __all__ = [
     "_decode_text_bytes",
     "_read_text_utf8_or_gbk",
     "app_attr",
+    "apply_tela_bin_dir",
     "ensure_tela_library_path",
     "no_window_flags",
     "register_runtime_singletons",

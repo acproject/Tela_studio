@@ -504,16 +504,20 @@ class Phase4FrontendArchitectureTests(unittest.TestCase):
             "js/components/shared-panels.js",
             "js/components/media-prompt.js",
             "js/workspaces/image-upscale.js",
+            "js/workspaces/video-storyboard.js",
             "js/workspaces/video-swap.js",
+            "js/workspaces/video-reframe.js",
             "js/components/stage-gallery.js",
+            "js/workspaces/task-drawer.js",
             "js/workspaces/preflight-queue.js",
             "js/workspaces/preset-workshop.js",
+            "js/workspaces/preset-workshop-io.js",
             "js/workspaces/beginner-wizard.js",
             "js/main.js",
         ]
         order = json.loads((js_root / "module_order.json").read_text(encoding="utf-8"))
         self.assertEqual(order, expected_order)
-        self.assertEqual(len(order), 14)
+        self.assertEqual(len(order), 18)
 
         disk_js = sorted(
             fp.relative_to(static_root).as_posix()
@@ -586,6 +590,21 @@ class Phase4FrontendArchitectureTests(unittest.TestCase):
             if state_map.get(mod, 0) == 0:
                 dfs(mod, [mod])
         self.assertEqual(cycles, [], f"Circular ESM imports detected: {cycles}")
+
+        reachable: set[str] = set()
+        queue: list[str] = ["js/main.js"]
+        while queue:
+            cur = queue.pop()
+            if cur in reachable:
+                continue
+            reachable.add(cur)
+            queue.extend(graph.get(cur, []))
+        unreachable = sorted(set(order) - reachable)
+        self.assertEqual(
+            unreachable,
+            [],
+            f"Modules in module_order.json are unreachable from js/main.js in browsers: {unreachable}",
+        )
 
         pq_src = (js_root / "workspaces" / "preflight-queue.js").read_text(encoding="utf-8")
         sg_src = (js_root / "components" / "stage-gallery.js").read_text(encoding="utf-8")

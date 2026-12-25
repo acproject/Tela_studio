@@ -1511,6 +1511,127 @@ def scan_model_directory_service(req: ComfySetupReq) -> dict[str, Any]:
     }
 
 
+def _commit_config_and_env_models(
+    orig_cfg: dict[str, Any],
+    new_cfg: dict[str, Any],
+    *,
+    models_dir_to_persist: str = "",
+    tela_bin_touched: bool = False,
+    prev_tbd: str = "",
+    need_inv_caches: bool = False,
+    apply_tbd_fn: Any = None,
+    inv_caches_fn: Any = None,
+) -> None:
+    """Commits config JSON first, then runtime/env/registry updates with full independent rollback."""
+    save_cfg_fn = app_attr("save_config", save_config)
+    os_mod = app_attr("os", os)
+    had_prev_env_models = "TELA_MODELS" in os_mod.environ
+    prev_env_models = os_mod.environ.get("TELA_MODELS")
+    reg_env_captured = False
+    reg_had_prev_models = False
+    reg_prev_models: str | None = None
+    cfg_written = False
+    env_models_applied = False
+    env_write_status = {"process_written": False, "registry_written": False}
+    persist_env_fn = app_attr("set_persistent_env_models", set_persistent_env_models)
+    is_real_persist_env = persist_env_fn is set_persistent_env_models
+    try:
+        save_cfg_fn(new_cfg)
+        cfg_written = True
+        if tela_bin_touched and apply_tbd_fn is not None:
+            apply_tbd_fn(new_cfg["tela_bin_dir"])
+            caps_cache = app_attr("_CLI_CAPS_CACHE", None)
+            if isinstance(caps_cache, dict):
+                caps_cache.clear()
+            doc_cache = app_attr("_DOCTOR_CACHE", None)
+            if isinstance(doc_cache, dict):
+                doc_cache.clear()
+        if need_inv_caches and inv_caches_fn is not None:
+            inv_caches_fn()
+        if models_dir_to_persist:
+            if is_real_persist_env and os_mod.name == "nt":
+                try:
+                    import winreg  # type: ignore
+
+                    try:
+                        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Environment") as key:
+                            try:
+                                rv, _ = winreg.QueryValueEx(key, "TELA_MODELS")
+                                reg_had_prev_models = True
+                                reg_prev_models = str(rv)
+                            except FileNotFoundError:
+                                reg_had_prev_models = False
+                                reg_prev_models = None
+                        reg_env_captured = True
+                    except FileNotFoundError:
+                        reg_had_prev_models = False
+                        reg_prev_models = None
+                        reg_env_captured = True
+                except OSError:
+                    reg_env_captured = False
+            env_models_applied = True
+            if is_real_persist_env:
+                persist_env_fn(models_dir_to_persist, _status=env_write_status)
+            else:
+                persist_env_fn(models_dir_to_persist)
+    except Exception as exc:
+        rollback_failures: list[str] = []
+        if cfg_written:
+            try:
+                save_cfg_fn(orig_cfg)
+            except Exception as rb_exc:
+                rollback_failures.append(f"配置文件（{rb_exc}）")
+        if tela_bin_touched and apply_tbd_fn is not None:
+            try:
+                apply_tbd_fn(prev_tbd)
+            except Exception as rb_exc:
+                rollback_failures.append(f"引擎目录（{rb_exc}）")
+        if env_models_applied:
+            from studio.core.hardware_doctor import restore_persistent_env_models as _restore_env
+
+            if env_write_status["process_written"] or not is_real_persist_env:
+                try:
+                    _restore_env(
+                        prev_env_models,
+                        had_prev_env_models,
+                        touch_process=True,
+                        touch_registry=False,
+                    )
+                except Exception as rb_exc:
+                    rollback_failures.append(f"进程环境变量 TELA_MODELS（{rb_exc}）")
+            if is_real_persist_env and env_write_status["registry_written"]:
+                if reg_env_captured:
+                    try:
+                        _restore_env(
+                            prev_env_models,
+                            had_prev_env_models,
+                            touch_process=False,
+                            touch_registry=True,
+                            reg_prev_val=reg_prev_models,
+                            reg_existed=reg_had_prev_models,
+                        )
+                    except Exception as rb_exc:
+                        rollback_failures.append(f"Windows 注册表 TELA_MODELS（{rb_exc}）")
+                else:
+                    rollback_failures.append("Windows 注册表 TELA_MODELS（写入前未能读取原值）")
+        if isinstance(exc, OSError):
+            if env_models_applied:
+                if rollback_failures:
+                    detail = f"写入 Windows 持久化环境变量 TELA_MODELS 失败，回滚未完全恢复（未恢复项：{'、'.join(rollback_failures)}）：{exc}"
+                else:
+                    detail = f"写入 Windows 持久化环境变量 TELA_MODELS 失败，已回滚设置：{exc}"
+            else:
+                if rollback_failures:
+                    detail = f"保存配置文件失败，回滚未完全恢复（未恢复项：{'、'.join(rollback_failures)}）：{exc}"
+                else:
+                    detail = f"保存配置文件失败，已保持原设置：{exc}"
+            raise HTTPException(
+                status_code=500,
+                detail=detail,
+            ) from exc
+        raise
+
+
 def setup_comfyui_service(req: ComfySetupReq) -> dict[str, Any]:
     if not req.path.strip():
         raise HTTPException(status_code=400, detail="请先选择或输入 ComfyUI 目录路径")
@@ -1521,12 +1642,12 @@ def setup_comfyui_service(req: ComfySetupReq) -> dict[str, Any]:
     for sub in ("diffusion_models", "text_encoders", "vae", "loras"):
         (models_dir / sub).mkdir(parents=True, exist_ok=True)
 
-    app_attr("set_persistent_env_models", set_persistent_env_models)(str(models_dir))
-    cfg = app_attr("load_config", load_config)()
+    orig_cfg = dict(app_attr("load_config", load_config)())
+    cfg = dict(orig_cfg)
     cfg["onboarding_done"] = True
     cfg["user_mode"] = "comfyui"
     cfg["models_dir"] = str(models_dir)
-    app_attr("save_config", save_config)(cfg)
+    _commit_config_and_env_models(orig_cfg, cfg, models_dir_to_persist=str(models_dir))
     app_attr("inject_nvidia_cuda_paths", inject_nvidia_cuda_paths)()
     doc = app_attr("run_tela_doctor", run_tela_doctor)(str(models_dir))
 
@@ -1554,12 +1675,12 @@ def setup_newbie_service(req: NewbieSetupReq) -> dict[str, Any]:
     except OSError as exc:
         raise HTTPException(status_code=400, detail=f"无法创建目录 {models_dir}：{exc}") from exc
 
-    app_attr("set_persistent_env_models", set_persistent_env_models)(str(models_dir))
-    cfg = app_attr("load_config", load_config)()
+    orig_cfg = dict(app_attr("load_config", load_config)())
+    cfg = dict(orig_cfg)
     cfg["onboarding_done"] = True
     cfg["user_mode"] = "newbie"
     cfg["models_dir"] = str(models_dir)
-    app_attr("save_config", save_config)(cfg)
+    _commit_config_and_env_models(orig_cfg, cfg, models_dir_to_persist=str(models_dir))
     doc = app_attr("run_tela_doctor", run_tela_doctor)(str(models_dir))
     return {
         "ok": True,
@@ -1573,11 +1694,17 @@ def setup_newbie_service(req: NewbieSetupReq) -> dict[str, Any]:
 
 
 def save_settings_service(req: SettingsReq) -> dict[str, Any]:
-    cfg = app_attr("load_config", load_config)()
+    orig_cfg = dict(app_attr("load_config", load_config)())
+    cfg = dict(orig_cfg)
+    prev_tbd = str(orig_cfg.get("tela_bin_dir") or "")
+    models_dir_to_persist = ""
+    tela_bin_touched = False
+    need_inv_caches = False
     inv_caches = app_attr("_invalidate_gpu_caches", _invalidate_gpu_caches)
     get_doc_fn = app_attr("get_cached_doctor", get_cached_doctor)
     presets_fn = app_attr("compute_vram_budget_presets", compute_vram_budget_presets)
     host_mem_fn = app_attr("get_host_memory_info", get_host_memory_info)
+    from studio.core.context import apply_tela_bin_dir as _apply_tbd, resolve_tela_executable as _res_texe
 
     if req.models_dir is not None and req.models_dir.strip():
         mdir = _resolve_comfy_models_dir(req.models_dir)
@@ -1588,11 +1715,24 @@ def save_settings_service(req: SettingsReq) -> dict[str, Any]:
                     (mdir / sub).mkdir(parents=True, exist_ok=True)
             except OSError as exc:
                 raise HTTPException(status_code=400, detail=f"无法创建或访问模型目录 {mdir}：{exc}") from exc
-        app_attr("set_persistent_env_models", set_persistent_env_models)(str(mdir))
+        models_dir_to_persist = str(mdir)
         cfg["models_dir"] = str(mdir)
+    if req.tela_bin_dir is not None:
+        raw_tbd = req.tela_bin_dir.strip().strip('"')
+        if raw_tbd:
+            tp = Path(raw_tbd)
+            if tp.is_file() and tp.name.lower() in ("tela.exe", "tela"):
+                tp = tp.parent
+            if not tp.is_dir() or not _res_texe(bin_dir=tp).is_file():
+                raise HTTPException(status_code=400, detail=f"该目录中未找到 tela 内核可执行文件：{tp}")
+            cfg["tela_bin_dir"] = str(tp)
+        else:
+            cfg["tela_bin_dir"] = ""
+        tela_bin_touched = True
+        need_inv_caches = True
     if req.gpu_device is not None:
         cfg["gpu_device"] = max(0, int(req.gpu_device))
-        inv_caches()
+        need_inv_caches = True
     if req.vram_policy is not None:
         raw_pol = str(req.vram_policy).strip().lower()
         if raw_pol not in ("auto", "quality", "speed", "low_vram"):
@@ -1690,7 +1830,7 @@ def save_settings_service(req: SettingsReq) -> dict[str, Any]:
         cfg["video_preset"] = _normalize_video_preset(raw_vp)
     if req.comfyui_fallback is not None:
         cfg["comfyui_fallback"] = bool(req.comfyui_fallback)
-        inv_caches()
+        need_inv_caches = True
     if req.extra_models_dirs is not None:
         norm_extra_dirs: list[str] = []
         prim_key = _norm_model_dir_key(str(cfg.get("models_dir") or ""))
@@ -1709,7 +1849,7 @@ def save_settings_service(req: SettingsReq) -> dict[str, Any]:
             seen_ed.add(ed_k)
             norm_extra_dirs.append(ed_str)
         if norm_extra_dirs != (cfg.get("extra_models_dirs") or []):
-            inv_caches()
+            need_inv_caches = True
         cfg["extra_models_dirs"] = norm_extra_dirs
     if req.user_ui_mode in ("beginner", "pro"):
         cfg["user_ui_mode"] = req.user_ui_mode
@@ -1766,7 +1906,16 @@ def save_settings_service(req: SettingsReq) -> dict[str, Any]:
             mcp_touched = True
     if cfg.get("mcp_lan_enabled") and not str(cfg.get("mcp_lan_token") or "").strip():
         cfg["mcp_lan_token"] = generate_mcp_token()
-    app_attr("save_config", save_config)(cfg)
+    _commit_config_and_env_models(
+        orig_cfg,
+        cfg,
+        models_dir_to_persist=models_dir_to_persist,
+        tela_bin_touched=tela_bin_touched,
+        prev_tbd=prev_tbd,
+        need_inv_caches=need_inv_caches,
+        apply_tbd_fn=app_attr("apply_tela_bin_dir", _apply_tbd),
+        inv_caches_fn=inv_caches,
+    )
     mcp_res = (
         app_attr("_sync_mcp_server_from_config", _sync_mcp_server_from_config)(cfg)
         if mcp_touched
@@ -1963,7 +2112,8 @@ def start_download_models_service(req: DownloadReq) -> dict[str, Any]:
 
 
 def start_download_bundle_service(req: DownloadBundleReq) -> dict[str, Any]:
-    cfg = app_attr("load_config", load_config)()
+    orig_cfg = dict(app_attr("load_config", load_config)())
+    cfg = dict(orig_cfg)
     raw = req.path.strip().strip('"') or cfg.get("models_dir", "")
     if not raw:
         raise HTTPException(status_code=400, detail="请先选择模型存放目录")
@@ -1981,11 +2131,10 @@ def start_download_bundle_service(req: DownloadBundleReq) -> dict[str, Any]:
     except OSError as exc:
         raise HTTPException(status_code=400, detail=f"无法创建目录 {models_dir}：{exc}") from exc
 
-    app_attr("set_persistent_env_models", set_persistent_env_models)(str(models_dir))
     cfg["onboarding_done"] = True
     cfg["models_dir"] = str(models_dir)
     cfg["model_download_source"] = dl_source
-    app_attr("save_config", save_config)(cfg)
+    _commit_config_and_env_models(orig_cfg, cfg, models_dir_to_persist=str(models_dir))
 
     doc = app_attr("run_tela_doctor", run_tela_doctor)(str(models_dir))
     gpu_cc = doc.get("gpu_cc", 0)

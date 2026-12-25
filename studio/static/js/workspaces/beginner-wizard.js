@@ -11,11 +11,12 @@ import { esc, toast, registerActions, invokeAction, releaseVideoEl, getVideoSize
 import { callApiJson } from '../core/api-stream.js';
 import { setTask, syncLatentUpscale, syncChainedUpscale } from '../components/shared-panels.js';
 import { setImgSubmode, syncImgField, syncUpscaleField } from './image-upscale.js';
-import { setSwapEngine, setSwapCharType, setVidSubmode, syncSwapField, syncVidField, onVidDurPreset, resolveSwapExtraRoles, renderVidDrops } from './video-swap.js';
+import { setSwapEngine, setSwapCharType, setVidSubmode, syncSwapField, syncVidField, onVidDurPreset, resolveSwapExtraRoles, renderVidDrops, applyDualPassReplayParams } from './video-swap.js';
 import { captureDraftPrompt } from '../components/media-prompt.js';
 import { applyMetaParamsToWorkspace, extractLastFrameToVideo, renderGallery, toggleGalleryStar } from '../components/stage-gallery.js';
 import { applySuggestedMediaAspect, _classifyRatioJs } from '../components/media-prompt.js';
 import { applyRecipe, schedulePreview } from './preflight-queue.js';
+import { getReframeTargetInfo, setReframeAspect, renderReframePanel } from './video-reframe.js';
 import {
   pwGetGpuTier,
   pwGetSceneCards,
@@ -128,7 +129,10 @@ function _bwPresetPrepTag(preset, t) {
   if (t === 'image') return sub === 'inpaint' ? '需传底图遮罩' : '写词即出';
   if (sub === 'fl2va') return '需传首尾帧';
   if (sub === 'multiref') return '需传角色图';
-  if (sub === 'inpaint') return '需传视频遮罩';
+  if (sub === 'inpaint') {
+    const rm = preset?.slots?.base?.reframe_mode || preset?.params?.reframe_mode || '';
+    return rm === 'outpaint' ? '需传原视频' : (rm === 'erase' ? '需传视频并涂抹' : '需传视频遮罩');
+  }
   if (sub === 'extend') return '需传前续视频';
   return '写词即出';
 }
@@ -221,6 +225,13 @@ function _bwStepSubtitle(t, key) {
   if (key === 'finish') {
     if (t === 'image') return `${st.aspect || '9:16'} · ${getImageSize(st.aspect || '9:16', st.mp || '4mp').replace('x', '×')}`;
     if (t === 'swap') return `${st.aspect || 'auto'} · ${st.durMode === 'full' ? '完整原片' : '5秒试片'}`;
+    const rf = getReframeTargetInfo();
+    if (rf.active) {
+      if (rf.mode === 'erase') {
+        return `${rf.hasSourceMeta ? `原画幅 · ${rf.sizeText}` : '跟随原视频'} · ${rf.durationText}`;
+      }
+      return `${rf.aspect} · ${rf.sizeText} · ${rf.durationText}`;
+    }
     const szTxt = st.aspect === 'auto' ? `自动画幅 · ${st.mp || '0.98'}MP` : `${st.aspect || '16:9'} · ${getVideoSize(st.aspect || '16:9', st.mp || '0.98').replace('x', '×')}`;
     return `${szTxt} · ${st.seconds || 5}秒`;
   }
@@ -250,6 +261,7 @@ function _bwRenderPresetCard(t, item, isCustom, gpu) {
   const miss = pwCheckPresetMissing(item);
   const prep = _bwPresetPrepTag(item, t);
   const active = state[t]?.activePreset?.id === id;
+  const dpOn = !!(item?.slots?.dual_pass?.enabled || item?.params?.dual_pass_enabled);
   return `<button type="button" class="bw-preset-card ${active ? 'active' : ''}" onclick="pwApplyPresetToBeginner('${t}','${esc(id)}')">
     <div class="bw-pcard-top">
       <div class="bw-pcard-ico">${esc(icon)}</div>
@@ -257,6 +269,7 @@ function _bwRenderPresetCard(t, item, isCustom, gpu) {
         ${active ? '<span class="bw-pcard-act">✓ 当前已选</span>' : ''}
         ${isRec ? '<span class="pw-gpu-rec-badge">★ 显卡推荐</span>' : ''}
         ${isCustom ? '<span class="bp-source-badge">我的配置</span>' : ''}
+        ${dpOn ? '<span class="pw-dp-badge">⚡ 双采</span>' : ''}
         ${miss ? '<span class="bw-row-miss">⚠ 缺模型</span>' : ''}
       </div>
     </div>
@@ -332,16 +345,27 @@ function _bwRenderSizePreview(t) {
   const pi = _bwActivePlugins(t);
   const latSc = Number(up.latent_scale) || 2;
   const pixSc = Number(up.pixel_scale) || (pi.pixelModel === 'relayvsr-x4' ? 4 : 2);
-  if (t === 'video' && st.aspect === 'auto') {
+  const rf = t === 'video' ? getReframeTargetInfo() : null;
+  if (rf?.active && rf.mode === 'erase' && !rf.hasSourceMeta) {
+    const parts = [`<span class="bw-sp-val">跟随原视频比例（${esc(rf.durationText)}）</span>`];
+    if (pi.latentActive) parts.push(`<span class="bw-sp-arrow">➔</span><span class="bw-sp-step">二采 ×${latSc}</span>`);
+    if (pi.pixelActive) parts.push(`<span class="bw-sp-arrow">➔</span><span class="bw-sp-step">超分 ×${pixSc}</span>`);
+    return `<div class="bw-size-preview"><span class="bw-sp-lbl">📐 预计成片分辨率</span>${parts.join('')}</div>`;
+  }
+  if (t === 'video' && !rf?.active && st.aspect === 'auto') {
     const curMp = String(st.mp || '0.98');
     const parts = [`<span class="bw-sp-val">跟随原视频比例（按 ${esc(curMp)}MP 档位）</span>`];
     if (pi.latentActive) parts.push(`<span class="bw-sp-arrow">➔</span><span class="bw-sp-step">二采 ×${latSc}</span>`);
     if (pi.pixelActive) parts.push(`<span class="bw-sp-arrow">➔</span><span class="bw-sp-step">超分 ×${pixSc}</span>`);
     return `<div class="bw-size-preview"><span class="bw-sp-lbl">📐 预计成片分辨率</span>${parts.join('')}</div>`;
   }
-  const aspShow = t === 'image' ? (st.aspect || '9:16') : (st.aspect === 'auto' ? (st.vidMeta?.suggested_aspect || '9:16') : (st.aspect || '16:9'));
+  const aspShow = t === 'image'
+    ? (st.aspect || '9:16')
+    : (rf?.active ? rf.aspect : (st.aspect === 'auto' ? (st.vidMeta?.suggested_aspect || '9:16') : (st.aspect || '16:9')));
   const curMp = t === 'image' ? String(st.mp || '4mp').toLowerCase() : String(st.mp || (t === 'swap' ? '0.57' : '0.98'));
-  const baseRaw = t === 'image' ? getImageSize(aspShow, curMp) : getVideoSize(aspShow, curMp);
+  const baseRaw = t === 'image'
+    ? getImageSize(aspShow, curMp)
+    : (rf?.active && rf.rawSize ? rf.rawSize : getVideoSize(aspShow, curMp));
   const baseDisp = baseRaw.replace('x', '×');
   const prefix = (t === 'swap' && st.aspect === 'auto') ? '跟随原视频 · 约 ' : '';
   const parts = [`<span class="bw-sp-val mono">${prefix}${esc(baseDisp)}</span>`];
@@ -373,8 +397,9 @@ function _bwRenderMpGroup(t) {
     ? [['0.5', '🛡️ 省显存'], ['0.57', '⚡ Viggle 标准'], ['0.7', '⚖️ 均衡'], ['0.98', '✨ 高清']]
     : [['0.4', '⚡ 极速试片'], ['0.5', '🛡️ 省显存'], ['0.7', '⚖️ 均衡'], ['0.98', '✨ 高清（推荐）'], ['1.5', '🎬 超清'], ['2.0', '👑 旗舰']];
   if (!list.some(([v]) => v === cur)) list.push([cur, `${cur}MP`]);
-  const isAutoVid = !isSwap && st.aspect === 'auto';
-  const aspShow = isAutoVid ? '16:9' : (st.aspect === 'auto' ? (st.vidMeta?.suggested_aspect || '9:16') : (st.aspect || '16:9'));
+  const rf = !isSwap ? getReframeTargetInfo() : null;
+  const isAutoVid = !isSwap && ((rf?.active && rf.mode === 'erase' && !rf.hasSourceMeta) || (!rf?.active && st.aspect === 'auto'));
+  const aspShow = isAutoVid ? '16:9' : (rf?.active ? rf.aspect : (st.aspect === 'auto' ? (st.vidMeta?.suggested_aspect || '9:16') : (st.aspect || '16:9')));
   return `<div class="bp-intent-group"><div class="lbl">清晰度 / 分辨率</div><div class="bp-intent-row bw-inline-row">${list.map(([v, l]) => `<button type="button" class="bp-pill-btn bw-mp-pill ${cur === v ? 'active' : ''}" onclick="pwBegSetField('${t}','mp','${v}')"><span>${l}</span><span class="bw-mp-px mono">${esc(isAutoVid ? `${v}MP` : getVideoSize(aspShow, v).replace('x', '×'))}</span></button>`).join('')}</div></div>`;
 }
 
@@ -392,18 +417,21 @@ function _bwRenderIntentCard(t, stepNum) {
     const variantRow = pi.allowVariants.length > 1
       ? `<div class="bp-intent-group"><div class="lbl">生成档位</div><div class="bp-intent-row">${pi.allowVariants.map(v => `<button type="button" class="bp-pill-btn ${curPresetId === v.id ? 'active' : ''}" onclick="bwPickBegVariant('video','${esc(v.id)}')">${esc(v.pill)}</button>`).join('')}</div></div>`
       : '';
+    const rf = getReframeTargetInfo();
+    const curAsp = rf.active && rf.mode === 'outpaint' ? rf.aspect : st.aspect;
     const aspects = [
       ...(sub === 'extend' ? [['auto', '🔗 跟随原视频（推荐）']] : []),
       ['16:9', '🖥️ 横屏 16:9'], ['9:16', '📱 竖屏 9:16'], ['21:9', '🎬 宽屏 21:9'], ['1:1', '⬜ 方形 1:1'],
+      ...(rf.active && rf.mode === 'outpaint' ? [['4:3', '📺 经典 4:3'], ['3:4', '📄 竖版 3:4']] : []),
     ];
     const durs = [[5, '5 秒'], [10, '10 秒'], [15, '15 秒']];
     return `<div class="card stack" style="gap:14px;">
       <div class="step-hd" style="margin-bottom:0;"><div class="step-t"><span class="step-n">${stepNum}</span>画幅、分辨率与时长</div><span class="sub">选好后直接点下方开始生成</span></div>
       ${sumBar}
-      <div class="bp-intent-group"><div class="lbl">画面方向</div><div class="bp-intent-row">${aspects.map(([v, l]) => `<button type="button" class="bp-pill-btn ${st.aspect === v ? 'active' : ''}" onclick="pwBegSetField('video','aspect','${v}')">${l}</button>`).join('')}</div></div>
+      ${rf.active && rf.mode === 'erase' ? `<div class="bp-intent-group"><div class="lbl">画面方向</div><div class="sub">救片模式自动跟随原视频画幅（${esc(rf.sizeText)} · ${esc(rf.durationText)}）</div></div>` : `<div class="bp-intent-group"><div class="lbl">画面方向</div><div class="bp-intent-row">${aspects.map(([v, l]) => `<button type="button" class="bp-pill-btn ${curAsp === v ? 'active' : ''}" onclick="pwBegSetField('video','aspect','${v}')">${l}</button>`).join('')}</div></div>`}
       ${_bwRenderMpGroup('video')}
       ${_bwRenderSizePreview('video')}
-      <div class="bp-intent-group"><div class="lbl">视频时长</div><div class="bp-intent-row">${durs.map(([v, l]) => `<button type="button" class="bp-pill-btn ${Number(st.seconds) === v ? 'active' : ''}" onclick="pwBegSetField('video','seconds',${v})">${l}</button>`).join('')}</div></div>
+      ${rf.active ? `<div class="bp-intent-group"><div class="lbl">视频时长</div><div class="sub">自动匹配原视频时长（${esc(rf.durationText)}）</div></div>` : `<div class="bp-intent-group"><div class="lbl">视频时长</div><div class="bp-intent-row">${durs.map(([v, l]) => `<button type="button" class="bp-pill-btn ${Number(st.seconds) === v ? 'active' : ''}" onclick="pwBegSetField('video','seconds',${v})">${l}</button>`).join('')}</div></div>`}
       ${variantRow}
       ${_bwRenderPluginToggles('video', false)}
     </div>`;
@@ -554,6 +582,8 @@ export function renderBeginnerPresetDocks() {
       notice.innerHTML = `<div class="bw-swap-tip is-info" style="margin-bottom:10px;"><span>👤 <b>多图参考 / 锁脸模式：</b>必须上传至少 1 张人物参考图（底座已自动锁定为 Ref2VA 模型）。</span></div>`;
     } else if (vsub === 'extend') {
       notice.innerHTML = `<div class="bw-swap-tip is-info" style="margin-bottom:10px;"><span>🎞️ <b>视频无缝续拍：</b>上传上一段 MP4 / MOV 视频，系统会无缝接续原片动作和声音继续往下拍。</span></div>`;
+    } else if (vsub === 'inpaint' && (state.video?.reframeMode === 'outpaint' || state.video?.reframeMode === 'erase')) {
+      notice.innerHTML = `<div class="bw-swap-tip is-info" style="margin-bottom:10px;"><span>${state.video.reframeMode === 'outpaint' ? '↔️ <b>AI 视频扩画幅：</b>上传原视频后选择目标比例并调整位置，可选预览 H3-Image 首帧补全。' : '🧽 <b>涂抹/框选救片：</b>上传原视频后在首帧框选或涂抹穿帮杂物（自动矩形块化防重画人影）。'}</span></div>`;
     } else { notice.innerHTML = ''; }
   }
   const vidPromptCard = document.getElementById('bVidPromptCard');
@@ -578,7 +608,15 @@ export function renderBeginnerPresetDocks() {
       const thumb = state.video.extendThumbUrl || '';
       ctxBar.innerHTML = `<div class="bw-ctx-bar">${thumb ? `<img class="bw-ctx-thumb" src="${esc(thumb)}" alt="" />` : ''}<div class="bw-ctx-info"><div class="bw-ctx-title">🎞️ 视频无缝续拍 · 已载入前续视频</div><div class="bw-ctx-sub">${esc(state.video.extendName || '写下接下来要发生的剧情与声音即可')}</div></div><div class="bw-ctx-ops"><button type="button" class="btn btn-sm" onclick="pwWizGo('video','media')">更换视频</button><button type="button" class="btn btn-sm" onclick="bwClearAttachedFrame()">清除</button></div></div>`;
     } else if (vsub === 'multiref' && (state.video.multiItems || []).length > 0) {
-      ctxBar.innerHTML = `<div class="bw-ctx-bar"><div class="bw-ctx-info"><div class="bw-ctx-title">👤 多图人物锁脸 · 已挂载 ${(state.video.multiItems || []).length} 项参考素材（Ref2VA）</div><div class="bw-ctx-sub">可在提示词中用 &lt;Picture 1&gt; 指代对应角色图</div></div><div class="bw-ctx-ops"><button type="button" class="btn btn-sm" onclick="pwWizGo('video','media')">增删参考图</button></div></div>`;
+      const mItems = state.video.multiItems || [];
+      const imgCnt = mItems.filter(x => {
+        const t = String(x?.media_type || '').toLowerCase();
+        if (t) return t === 'image';
+        const p = String(x?.path || x?.name || '').replace(/:(?:prompt|match|max|\d+(?:\.\d+)?mp|w[\d,-]+)$/i, '');
+        return !!p && !/\.(mp4|mov|mkv|webm|avi|m4v|mp3|wav|m4a|flac|ogg|aac)$/i.test(p);
+      }).length;
+      const picHint = imgCnt > 1 ? `&lt;Picture 1&gt; ~ &lt;Picture ${imgCnt}&gt;` : '&lt;Picture 1&gt;';
+      ctxBar.innerHTML = `<div class="bw-ctx-bar"><div class="bw-ctx-info"><div class="bw-ctx-title">👤 多图人物锁脸 · 已挂载 ${mItems.length} 项参考素材（Ref2VA）</div><div class="bw-ctx-sub">可在提示词中用 ${picHint} 指代对应角色图</div></div><div class="bw-ctx-ops"><button type="button" class="btn btn-sm" onclick="pwWizGo('video','media')">增删参考图</button></div></div>`;
     } else if (vsub === 'standard' && state.video.singlePath) {
       const thumb = state.video.singleUrl || '';
       ctxBar.innerHTML = `<div class="bw-ctx-bar">${thumb ? `<img class="bw-ctx-thumb" src="${esc(thumb)}" alt="" />` : ''}<div class="bw-ctx-info"><div class="bw-ctx-title">🖼️ 已附带可选参考图</div><div class="bw-ctx-sub">${esc(state.video.singleName || '将参考此图风格与主体生成视频')}</div></div><div class="bw-ctx-ops"><button type="button" class="btn btn-sm" onclick="pwWizToggleOptMedia('video')">展开更换</button><button type="button" class="btn btn-sm" onclick="bwClearAttachedFrame()">清除</button></div></div>`;
@@ -638,6 +676,10 @@ export function pwWizNext(t) {
     if (state.video.submode === 'extend' && !state.video.extendPath) {
       return toast('请先上传前续视频片段，再进入下一步');
     }
+    if (state.video.submode === 'inpaint' && (state.video.reframeMode === 'outpaint' || state.video.reframeMode === 'erase')) {
+      if (!state.video.canvasPath) return toast('请先上传原视频底板，再进入下一步');
+      if (state.video.reframeMode === 'erase' && !(state.video.reframeRegions || []).some(r => r.shape !== 'eraser')) return toast('请先在画面上涂抹或框选要消除/替换的区域');
+    }
   }
   if (idx >= 0 && idx + 1 < steps.length) pwWizGo(tk, steps[idx + 1].key);
 }
@@ -660,9 +702,18 @@ export function pwWizToggleOptMedia(t) {
 
 export function pwBegSetField(t, field, val) {
   if (t === 'video') {
-    if (field === 'aspect') syncVidField('aspect', val);
-    else if (field === 'mp') syncVidField('mp', val);
-    else if (field === 'seconds') onVidDurPreset('b', String(val));
+    const inReframe = state.video.submode === 'inpaint' && (state.video.reframeMode === 'outpaint' || state.video.reframeMode === 'erase');
+    if (field === 'aspect') {
+      if (inReframe && state.video.reframeMode === 'outpaint') {
+        setReframeAspect(val);
+        _bwSaveLast(t);
+        return;
+      }
+      syncVidField('aspect', val);
+    } else if (field === 'mp') {
+      syncVidField('mp', val);
+      if (inReframe) renderReframePanel();
+    } else if (field === 'seconds') onVidDurPreset('b', String(val));
     else if (field === 'audio') syncVidField('audio', val);
   } else if (t === 'swap') {
     if (field === 'aspect') syncSwapField('aspect', val);
@@ -715,6 +766,9 @@ export function bwPickBegVariant(t, variantId) {
   const hit = pi.allowVariants.find(v => v.id === variantId);
   if (!hit) return;
   state[t].activePreset = pwApplyVariantToPreset(ap, variantId);
+  if (t === 'video' || t === 'swap') {
+    applyDualPassReplayParams(t, state[t].activePreset?.params, state[t].activePreset?.slots);
+  }
   _bwSaveLast(t);
   renderBeginnerPresetDocks();
   schedulePreview(true);
@@ -745,6 +799,8 @@ export function pwApplyPresetToBeginner(t, presetId, opts = {}) {
   if (t === 'video') {
     const sub = compiled.slots.base.submode || 'standard';
     if (['standard', 'fl2va', 'multiref', 'inpaint', 'extend'].includes(sub)) setVidSubmode(sub);
+    invokeAction('applyReframePresetParams', compiled.params, compiled.slots);
+    applyDualPassReplayParams('video', compiled.params, compiled.slots);
     if (sub === 'extend') syncVidField('aspect', 'auto');
     else if (state.video.aspect === 'auto') syncVidField('aspect', (compiled.slots.base.aspect && compiled.slots.base.aspect !== 'auto') ? compiled.slots.base.aspect : '16:9');
     if (compiled.slots.base.mp) syncVidField('mp', String(compiled.slots.base.mp));
@@ -754,6 +810,7 @@ export function pwApplyPresetToBeginner(t, presetId, opts = {}) {
   } else if (t === 'swap' && compiled.params.swap_engine) {
     state.swap.roleInputMode = compiled.slots.base.role_input_mode || 'character';
     setSwapEngine(compiled.params.swap_engine, { preserveCkpt: true, preserveMp: true, silent: true });
+    applyDualPassReplayParams('swap', compiled.params, compiled.slots);
     syncSwapField('pins', compiled.slots.base.pins || '');
     if (compiled.slots.base.mp) syncSwapField('mp', String(compiled.slots.base.mp));
     syncSwapField('keyframeUntil', compiled.slots.base.keyframe_until ?? 0.9);
@@ -956,7 +1013,7 @@ function _bwRenderLightboxBody() {
       ${it.kind === 'image' && it.path ? `<button type="button" class="btn btn-sm" onclick="bwHandoffLbImage('video')">以此图生视频</button><button type="button" class="btn btn-sm" onclick="bwHandoffLbImage('swap')">去视频换人</button>` : ''}
       <button type="button" class="btn btn-sm" onclick="bwHandoffLbUpscale()">2× 超分</button>
     </div>
-    <a class="btn btn-sm btn-blue" href="${esc(it.url)}" download>下载保存</a>`;
+    <button type="button" class="btn btn-sm btn-blue" data-kind="${esc(it.kind || '')}" data-rel="${esc(it.rel || '')}" data-url="${esc(it.url || '')}" data-name="${esc(it.name || '')}" onclick="saveAsMediaItem({kind:this.dataset.kind,rel:this.dataset.rel,url:this.dataset.url,name:this.dataset.name})">另存为</button>`;
 
   const promptStr = String(it.meta?.prompt || it.meta?.params?.prompt || '').trim();
   if (pFold && pTxt) {
@@ -1027,15 +1084,6 @@ export function bwReuseLbMeta() {
   }
   applyMetaParamsToWorkspace(kind, rawParams);
   if (['video', 'swap', 'image'].includes(kind)) {
-    const pSub = kind === 'video' ? String(rawParams.video_submode || state.video.submode || 'standard') : '';
-    if (kind === 'video' && pSub && state.video.activePreset) {
-      const ap = state.video.activePreset;
-      state.video.activePreset = {
-        ...ap,
-        slots: { ...(ap.slots || {}), base: { ...(ap.slots?.base || {}), submode: pSub, prefer_role: pSub === 'multiref' ? 'ref2va' : (pSub === 'fl2va' ? 'fl2va' : (ap.slots?.base?.prefer_role || 'auto_submode')) } },
-        params: { ...(ap.params || {}), video_submode: pSub },
-      };
-    }
     _bwState.step[kind] = 'prompt';
     renderBeginnerPresetDocks();
     bwRenderSwapGuideBanners();
@@ -1236,6 +1284,9 @@ function _bwRestoreSavedTask(t, saved) {
   const pi = pwPluginInfo(ap.slots);
   if (saved.variantId && saved.variantId !== ap.slots?.sampling?.preset && pi.allowVariants.some(v => v.id === saved.variantId)) {
     state[t].activePreset = pwApplyVariantToPreset(ap, saved.variantId);
+    if (t === 'video' || t === 'swap') {
+      applyDualPassReplayParams(t, state[t].activePreset?.params, state[t].activePreset?.slots);
+    }
   }
   const curPi = pwPluginInfo(state[t].activePreset?.slots);
   if (saved.begPlugins && state[t].begPlugins) {

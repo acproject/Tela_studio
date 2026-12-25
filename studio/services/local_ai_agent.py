@@ -25,6 +25,7 @@ _DISCOVERY_PRIORITY: tuple[str, ...] = (
     "antigravity",
     "zcode",
     "workbuddy",
+    "doubao",
     "dsh",
     "gemini",
     "qwen",
@@ -79,17 +80,48 @@ _CLI_SPECS: dict[str, dict[str, Any]] = {
     "workbuddy": {
         "name": "WorkBuddy / CodeBuddy",
         "kind": "cli",
-        "cmds": ("codebuddy", "workbuddy"),
+        "cmds": ("workbuddy", "codebuddy", "cbc"),
         "extra_paths": (
-            "{APPDATA}/npm/codebuddy.cmd",
+            "{LOCALAPPDATA}/workbuddy/bin/workbuddy.exe",
+            "{LOCALAPPDATA}/codebuddy/bin/codebuddy.exe",
+            "{HOME}/.local/bin/workbuddy.exe",
+            "{HOME}/.local/bin/codebuddy.exe",
+            "{HOME}/.workbuddy/bin/workbuddy.exe",
+            "{HOME}/.codebuddy/bin/codebuddy.exe",
             "{APPDATA}/npm/workbuddy.cmd",
+            "{APPDATA}/npm/codebuddy.cmd",
         ),
         "desktop_hints": (
             "{LOCALAPPDATA}/Programs/WorkBuddy/WorkBuddy.exe",
+            "{LOCALAPPDATA}/Programs/CodeBuddy/CodeBuddy.exe",
+            "{HOME}/.workbuddy",
             "{HOME}/.workbuddy/models.json",
+            "{HOME}/.codebuddy",
         ),
         "models": [],
         "supports_vision": True,
+        "install_hint": "npm i -g @tencent-ai/codebuddy-code",
+    },
+    "doubao": {
+        "name": "豆包 (Doubao)",
+        "kind": "cli",
+        "cmds": ("doubao",),
+        "extra_paths": (
+            "{APPDATA}/npm/doubao.cmd",
+            "{LOCALAPPDATA}/doubao/bin/doubao.exe",
+            "{HOME}/.local/bin/doubao.exe",
+            "{HOME}/.doubao/bin/doubao.exe",
+        ),
+        "desktop_hints": (
+            "{HOME}/Doubao",
+            "{HOME}/.doubao",
+            "{LOCALAPPDATA}/Programs/Doubao/Doubao.exe",
+            "{LOCALAPPDATA}/Doubao/Doubao.exe",
+            "{LOCALAPPDATA}/Bytedance/Doubao/Doubao.exe",
+        ),
+        "models": [],
+        "supports_vision": True,
+        "install_hint": "npm i -g @bytedance/doubao-cli",
     },
     "dsh": {
         "name": "DeepSeek Harness",
@@ -350,6 +382,7 @@ def _probe_cli_agent(agent_id: str) -> dict[str, Any]:
         "models": list(spec["models"]),
         "default_model": "",
         "supports_vision": bool(spec["supports_vision"]),
+        "install_hint": str(spec.get("install_hint") or ""),
         "error": "",
     }
     exe = ""
@@ -417,6 +450,7 @@ def _probe_http_agent(agent_id: str) -> dict[str, Any]:
         "models": [],
         "default_model": "",
         "supports_vision": bool(spec["supports_vision"]),
+        "install_hint": str(spec.get("install_hint") or ""),
         "error": "",
     }
     req_mod = app_attr("requests", requests)
@@ -518,8 +552,12 @@ def local_agent_configured(cfg: dict[str, Any]) -> bool:
     return resolve_local_ai_agent(cfg) is not None
 
 
-def _extract_prompt_and_images(messages: list[dict[str, Any]]) -> tuple[str, list[tuple[str, str]]]:
-    """Flattens OpenAI-style messages into a plain prompt string plus extracted (mime, base64) images."""
+def _extract_prompt_and_images(
+    messages: list[dict[str, Any]],
+    *,
+    inline_ref_fn: Any = None,
+) -> tuple[str, list[tuple[str, str]]]:
+    """Flattens OpenAI-style messages into a prompt string preserving inline image markers plus extracted (mime, base64) images."""
     sys_parts: list[str] = []
     conv_parts: list[str] = []
     images: list[tuple[str, str]] = []
@@ -547,6 +585,12 @@ def _extract_prompt_and_images(messages: list[dict[str, Any]]) -> tuple[str, lis
                         mime = m.group(1).lower()
                         b64 = re.sub(r"\s+", "", m.group(2))
                         images.append((mime, b64))
+                        img_idx = len(images)
+                        ext = _MIME_EXT_MAP.get(mime, "jpg")
+                        fname = f"img_{img_idx}.{ext}"
+                        marker = inline_ref_fn(img_idx, fname) if callable(inline_ref_fn) else f"[Attached image #{img_idx}: {fname}]"
+                        if marker:
+                            texts.append(str(marker))
         joined = "\n".join(texts).strip()
         if not joined:
             continue
@@ -563,6 +607,97 @@ def _extract_prompt_and_images(messages: list[dict[str, Any]]) -> tuple[str, lis
     if conv_parts:
         sections.append("\n\n".join(conv_parts))
     return "\n\n".join(sections).strip(), images
+
+
+def _format_image_manifest(img_paths: list[Path], *, use_abs: bool = False) -> str:
+    """Formats an explicit ordered checklist forcing CLI agents to read every attached image."""
+    if not img_paths:
+        return ""
+    labels = [str(p) if use_abs else p.name for p in img_paths]
+    count = len(img_paths)
+    header = (
+        f"Attached image files ({count} total — you MUST inspect ALL {count} image files in order before answering; do NOT stop after image #1):"
+        if count > 1
+        else "Attached image file (1 total — inspect this image file before answering):"
+    )
+    lines = [f"- Image #{i}: {lbl}" for i, lbl in enumerate(labels, 1)]
+    return header + "\n" + "\n".join(lines)
+
+
+def _build_claude_interleaved_blocks(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Builds Claude stream-json content blocks preserving exact interleaved [text, image, text, image] order."""
+    raw_items: list[tuple[str, Any]] = []
+    img_count = 0
+    for msg in messages or []:
+        role = str(msg.get("role") or "user").strip().lower()
+        content = msg.get("content")
+        msg_items: list[tuple[str, Any]] = []
+        if isinstance(content, str):
+            if content.strip():
+                msg_items.append(("text", content.strip()))
+        elif isinstance(content, list):
+            for part in content:
+                if not isinstance(part, dict):
+                    continue
+                ptype = str(part.get("type") or "").strip().lower()
+                if ptype == "text":
+                    t = str(part.get("text") or "").strip()
+                    if t:
+                        msg_items.append(("text", t))
+                elif ptype == "image_url":
+                    raw_url = part.get("image_url")
+                    url_str = str(raw_url.get("url") if isinstance(raw_url, dict) else (raw_url or "")).strip()
+                    m = _DATA_URI_RE.match(url_str)
+                    if m:
+                        mime = m.group(1).lower()
+                        b64 = re.sub(r"\s+", "", m.group(2))
+                        img_count += 1
+                        msg_items.append(("image", (mime, b64)))
+        if not msg_items:
+            continue
+        prefix = (
+            "[System Instructions]\n"
+            if role == "system"
+            else ("[Previous Assistant Reply]\n" if role == "assistant" else "")
+        )
+        if prefix:
+            if msg_items[0][0] == "text":
+                msg_items[0] = ("text", prefix + msg_items[0][1])
+            else:
+                msg_items.insert(0, ("text", prefix.rstrip()))
+        if raw_items and raw_items[-1][0] == "text" and msg_items[0][0] == "text":
+            raw_items.append(("sep", "\n\n"))
+        raw_items.extend(msg_items)
+
+    blocks: list[dict[str, Any]] = []
+    text_buf: list[str] = []
+    if img_count >= 2:
+        text_buf.append(
+            f"Attached images ({img_count} total — you MUST inspect ALL {img_count} images in order below before answering; do NOT stop after image #1)."
+        )
+
+    def _flush_text() -> None:
+        if not text_buf:
+            return
+        joined = "".join(text_buf).strip()
+        text_buf.clear()
+        if joined:
+            blocks.append({"type": "text", "text": joined})
+
+    for kind, val in raw_items:
+        if kind == "sep":
+            if text_buf:
+                text_buf.append(val)
+        elif kind == "text":
+            if text_buf and not text_buf[-1].endswith("\n"):
+                text_buf.append("\n")
+            text_buf.append(val)
+        elif kind == "image":
+            _flush_text()
+            mime, b64 = val
+            blocks.append({"type": "image", "source": {"type": "base64", "media_type": mime, "data": b64}})
+    _flush_text()
+    return blocks
 
 
 def _write_temp_images(tmpdir: Path, images: list[tuple[str, str]]) -> list[Path]:
@@ -734,6 +869,35 @@ def _raise_cli_err(proc: subprocess.CompletedProcess[str], name: str) -> None:
         raise HTTPException(status_code=502, detail=f"本地 Agent {name} 执行失败：{detail}")
 
 
+_CLI_META_ERROR_PATTERNS = (
+    "no instructions were received from",
+    "please provide the instructions you would like me to follow",
+    "no prompt was provided",
+    "no input was provided",
+)
+
+
+def detect_cli_meta_error(reply: str) -> str:
+    """Returns a matched error snippet if a local CLI agent replied with a missing-input / empty-workspace meta error."""
+    s = str(reply or "").strip()
+    if not s or len(s) > 600:
+        return ""
+    low = s.lower()
+    if any(
+        h in low
+        for h in ("integrated_multimodal_description:", "detailed_description:", "subject_definitions:")
+    ):
+        return ""
+    for pat in _CLI_META_ERROR_PATTERNS:
+        if pat in low:
+            return s[:160]
+    if "workspace directory is empty" in low and any(
+        tok in low for tok in ("instruction", "prompt", "provide", "stdin")
+    ):
+        return s[:160]
+    return ""
+
+
 def run_local_agent_chat(
     cfg: dict[str, Any],
     *,
@@ -748,7 +912,7 @@ def run_local_agent_chat(
         wanted = normalize_local_agent_id(cfg.get("llm_local_agent"))
         if wanted != "auto":
             raise HTTPException(status_code=400, detail=f"未检测到可用的本地 Agent（{wanted}），请在设置中点击扫描或切换为自动优选。")
-        raise HTTPException(status_code=400, detail="未检测到可用的本地 AI Agent，请先安装或启动 Antigravity / ZCode / Ollama 等工具，或切换为手动 API 接口。")
+        raise HTTPException(status_code=400, detail="未检测到可用的本地 AI Agent，请先安装或启动 Antigravity / 豆包 / WorkBuddy / ZCode / Ollama 等工具，或切换为手动 API 接口。")
 
     model_override = str(cfg.get("llm_local_agent_model") or "").strip()
     display_label = f"{agent['name']} ({model_override})" if model_override else agent["name"]
@@ -778,16 +942,22 @@ def run_local_agent_chat(
         tmpdir = Path(td)
         if aid == "antigravity":
             img_paths = _write_temp_images(tmpdir, images)
-            full_prompt = ("Attached image files in the current workspace directory to inspect:\n" + "\n".join(p.name for p in img_paths) + "\n\n" + prompt_text) if img_paths else prompt_text
+            full_prompt = f"{_format_image_manifest(img_paths)}\n\n{prompt_text}" if img_paths else prompt_text
             if len(full_prompt) <= 18000 and not img_paths:
                 args = ["-p", full_prompt, "--disable-slash-commands", "--output-format", "json"]
             else:
                 (tmpdir / "prompt.txt").write_text(full_prompt, encoding="utf-8")
-                instr = (
-                    "Read prompt.txt in the current workspace directory"
-                    + (" and inspect the attached image files listed in it" if img_paths else "")
-                    + ". Follow every instruction strictly and output ONLY the final requested result with no extra commentary."
-                )
+                if img_paths:
+                    img_names = ", ".join(p.name for p in img_paths)
+                    instr = (
+                        f"Read prompt.txt in the current workspace directory and inspect ALL {len(img_paths)} attached image files ({img_names}) in full — do not skip any image. "
+                        "Follow every instruction strictly and output ONLY the final requested result with no extra commentary."
+                    )
+                else:
+                    instr = (
+                        "Read prompt.txt in the current workspace directory. "
+                        "Follow every instruction strictly and output ONLY the final requested result with no extra commentary."
+                    )
                 args = ["-p", instr, "--disable-slash-commands", "--dangerously-skip-permissions", "--output-format", "json"]
             if model_override:
                 args += ["--model", model_override]
@@ -802,7 +972,16 @@ def run_local_agent_chat(
             args: list[str] = ["--cwd", td, "--no-color"]
             for ip in img_paths:
                 args += ["--attach", str(ip)]
-            if len(prompt_text) > 3500 or "\n" in prompt_text:
+            if img_paths:
+                pfile = tmpdir / "prompt.txt"
+                pfile.write_text(f"{_format_image_manifest(img_paths)}\n\n{prompt_text}", encoding="utf-8")
+                img_names = ", ".join(p.name for p in img_paths)
+                args += [
+                    "--attach", str(pfile),
+                    "-p", f"Inspect ALL {len(img_paths)} attached image files ({img_names}) in order and follow all instructions in the attached prompt file. Return only the final result.",
+                    "--json",
+                ]
+            elif len(prompt_text) > 3500 or "\n" in prompt_text:
                 pfile = tmpdir / "prompt.txt"
                 pfile.write_text(prompt_text, encoding="utf-8")
                 args += ["--attach", str(pfile), "-p", "Follow all instructions in the attached prompt file and return only the final result.", "--json"]
@@ -818,8 +997,10 @@ def run_local_agent_chat(
                 raise HTTPException(status_code=502, detail=f"本地 Agent {name} 返回错误：{exc}") from exc
         elif aid == "workbuddy":
             img_paths = _write_temp_images(tmpdir, images)
-            full_prompt = ("Attached image files:\n" + "\n".join(str(p) for p in img_paths) + "\n\n" + prompt_text) if img_paths else prompt_text
-            args = ["-p", "--no-session-persistence", "--tools", ""]
+            full_prompt = f"{_format_image_manifest(img_paths, use_abs=True)}\n\n{prompt_text}" if img_paths else prompt_text
+            args = ["-p", "--no-session-persistence"]
+            if not img_paths:
+                args += ["--tools", ""]
             if model_override:
                 args += ["--settings", json.dumps({"model": model_override})]
             use_arg = len(full_prompt) <= 3000 and "\n" not in full_prompt
@@ -828,13 +1009,45 @@ def run_local_agent_chat(
             proc = _run_cli_subprocess(_cli_argv(exe, args), cwd=td, stdin_text="" if use_arg else full_prompt, timeout=timeout, agent_name=name)
             _raise_cli_err(proc, name)
             reply = (proc.stdout or "").strip()
+        elif aid == "doubao":
+            img_paths = _write_temp_images(tmpdir, images)
+            if img_paths or len(prompt_text) > 3500 or "\n" in prompt_text:
+                pfile = tmpdir / "prompt.txt"
+                body = (f"{_format_image_manifest(img_paths, use_abs=True)}\n\n" if img_paths else "") + prompt_text
+                pfile.write_text(body, encoding="utf-8")
+                if img_paths:
+                    img_names = ", ".join(p.name for p in img_paths)
+                    instr = (
+                        f"Read prompt.txt in the current workspace directory and inspect ALL {len(img_paths)} image files listed in prompt.txt ({img_names}) in order — do not skip any image. "
+                        "Follow every instruction strictly and output ONLY the final requested result with no extra commentary."
+                    )
+                else:
+                    instr = (
+                        "Read prompt.txt in the current workspace directory. "
+                        "Follow every instruction strictly and output ONLY the final requested result with no extra commentary."
+                    )
+                args = ["-p", instr]
+            else:
+                args = ["-p", prompt_text]
+            if model_override:
+                args += ["--model", model_override]
+            proc = _run_cli_subprocess(_cli_argv(exe, args), cwd=td, stdin_text="", timeout=timeout, agent_name=name)
+            _raise_cli_err(proc, name)
+            try:
+                reply = _parse_generic_json_output(proc.stdout)
+            except RuntimeError as exc:
+                raise HTTPException(status_code=502, detail=f"本地 Agent {name} 返回错误：{exc}") from exc
         elif aid == "dsh":
             img_paths = _write_temp_images(tmpdir, images)
             if len(prompt_text) > 3500 or "\n" in prompt_text or img_paths:
                 pfile = tmpdir / "prompt.txt"
-                body = (("Attached image files:\n" + "\n".join(str(p) for p in img_paths) + "\n\n") if img_paths else "") + prompt_text
+                body = (f"{_format_image_manifest(img_paths, use_abs=True)}\n\n" if img_paths else "") + prompt_text
                 pfile.write_text(body, encoding="utf-8")
-                task_arg = "Follow all instructions in prompt.txt and return only the final answer."
+                if img_paths:
+                    img_names = ", ".join(p.name for p in img_paths)
+                    task_arg = f"Inspect ALL {len(img_paths)} image files listed in prompt.txt ({img_names}) and follow all instructions in prompt.txt. Return only the final answer."
+                else:
+                    task_arg = "Follow all instructions in prompt.txt and return only the final answer."
             else:
                 task_arg = prompt_text
             proc = _run_cli_subprocess(_cli_argv(exe, ["headless", task_arg]), cwd=td, stdin_text="", timeout=timeout, agent_name=name)
@@ -845,9 +1058,7 @@ def run_local_agent_chat(
             if model_override:
                 common += ["--model", model_override]
             if images:
-                blocks: list[dict[str, Any]] = [{"type": "text", "text": prompt_text}]
-                for mime, b64 in images:
-                    blocks.append({"type": "image", "source": {"type": "base64", "media_type": mime, "data": b64}})
+                blocks = _build_claude_interleaved_blocks(messages)
                 ndjson_in = json.dumps({"type": "user", "message": {"role": "user", "content": blocks}}, ensure_ascii=False) + "\n"
                 argv = _cli_argv(exe, [*common, "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"])
                 proc = _run_cli_subprocess(argv, cwd=td, stdin_text=ndjson_in, timeout=timeout, agent_name=name)
@@ -873,14 +1084,25 @@ def run_local_agent_chat(
             for ip in img_paths:
                 args += ["-i", str(ip)]
             args.append("-")
-            proc = _run_cli_subprocess(_cli_argv(exe, args), cwd=td, stdin_text=prompt_text, timeout=timeout, agent_name=name)
+            stdin_text = f"{_format_image_manifest(img_paths)}\n\n{prompt_text}" if img_paths else prompt_text
+            proc = _run_cli_subprocess(_cli_argv(exe, args), cwd=td, stdin_text=stdin_text, timeout=timeout, agent_name=name)
             _raise_cli_err(proc, name)
             reply = out_file.read_text(encoding="utf-8", errors="replace").strip() if out_file.is_file() else ""
             if not reply:
                 reply = (proc.stdout or "").strip()
         elif aid in ("gemini", "qwen"):
             img_paths = _write_temp_images(tmpdir, images)
-            full_prompt = ("\n".join(f"@{p.name}" for p in img_paths) + "\n\n" + prompt_text) if img_paths else prompt_text
+            if img_paths:
+                inline_prompt, _ = _extract_prompt_and_images(messages, inline_ref_fn=lambda i, fn: f"@{fn}")
+                img_names = ", ".join(p.name for p in img_paths)
+                header = (
+                    f"Attached image files ({len(img_paths)} total — you MUST inspect ALL {len(img_paths)} image files in order before answering; do NOT stop after image #1): {img_names}"
+                    if len(img_paths) > 1
+                    else f"Attached image file (1 total — inspect this image file before answering): {img_names}"
+                )
+                full_prompt = f"{header}\n\n{inline_prompt}"
+            else:
+                full_prompt = prompt_text
             args = ["-p", "", "--output-format", "json"]
             if model_override:
                 args += ["-m", model_override]
@@ -892,17 +1114,22 @@ def run_local_agent_chat(
                 raise HTTPException(status_code=502, detail=f"本地 Agent {name} 返回错误：{exc}") from exc
         elif aid == "opencode":
             img_paths = _write_temp_images(tmpdir, images)
+            manifest_prompt = f"{_format_image_manifest(img_paths)}\n\n{prompt_text}" if img_paths else prompt_text
             args = ["run", "--format", "json"]
             if model_override:
                 args += ["--model", model_override]
             for ip in img_paths:
                 args += ["--file", str(ip)]
-            if len(prompt_text) > 6000:
+            if len(manifest_prompt) > 6000:
                 pfile = tmpdir / "prompt.txt"
-                pfile.write_text(prompt_text, encoding="utf-8")
-                args += ["--file", str(pfile), "Follow all instructions in the attached prompt file and return only the final answer."]
+                pfile.write_text(manifest_prompt, encoding="utf-8")
+                if img_paths:
+                    img_names = ", ".join(p.name for p in img_paths)
+                    args += ["--file", str(pfile), f"Inspect ALL {len(img_paths)} attached image files ({img_names}) in order and follow all instructions in the attached prompt file. Return only the final answer."]
+                else:
+                    args += ["--file", str(pfile), "Follow all instructions in the attached prompt file and return only the final answer."]
             else:
-                args.append(prompt_text)
+                args.append(manifest_prompt)
             proc = _run_cli_subprocess(_cli_argv(exe, args), cwd=td, stdin_text="", timeout=timeout, agent_name=name)
             _raise_cli_err(proc, name)
             reply = _parse_opencode_ndjson(proc.stdout)
@@ -911,6 +1138,11 @@ def run_local_agent_chat(
 
     if not reply:
         raise HTTPException(status_code=502, detail=f"本地 Agent {name} 返回了空内容，请重试。")
+    if detect_cli_meta_error(reply):
+        raise HTTPException(
+            status_code=502,
+            detail=f"本地 Agent {name} 未收到有效写词指令（返回了异常提示），请重启创作中台或在设置中重新测试连接。",
+        )
     return reply, display_label
 
 
@@ -1044,6 +1276,7 @@ def unload_local_llm_models(cfg: dict[str, Any] | None = None, *, model_hint: st
 
 __all__ = [
     "LOCAL_AGENT_IDS",
+    "detect_cli_meta_error",
     "discover_local_ai_agents",
     "invalidate_local_agent_cache",
     "local_agent_configured",

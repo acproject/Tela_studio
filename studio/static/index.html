@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
 <link rel="alternate icon" href="/favicon.ico" />
-<title>Tela Studio v0.5.7</title>
+<title>Tela Studio v0.5.9</title>
 <script data-theme-init>
 (() => {
   try {
@@ -15,11 +15,11 @@
   } catch {}
 })();
 </script>
-<link rel="stylesheet" href="/static/css/base-layout.css?v=0.5.7" />
-<link rel="stylesheet" href="/static/css/components.css?v=0.5.7" />
-<link rel="stylesheet" href="/static/css/modals-workspaces.css?v=0.5.7" />
-<link rel="stylesheet" href="/static/css/preset-workshop.css?v=0.5.7" />
-<link rel="stylesheet" href="/static/i18n.css?v=0.5.7" />
+<link rel="stylesheet" href="/static/css/base-layout.css?v=0.5.9" />
+<link rel="stylesheet" href="/static/css/components.css?v=0.5.9" />
+<link rel="stylesheet" href="/static/css/modals-workspaces.css?v=0.5.9" />
+<link rel="stylesheet" href="/static/css/preset-workshop.css?v=0.5.9" />
+<link rel="stylesheet" href="/static/i18n.css?v=0.5.9" />
 <script data-compat-init>
 (() => {
   if (typeof Object.hasOwn !== 'function') {
@@ -73,7 +73,7 @@
   }
 })();
 </script>
-<script src="/static/i18n.js?v=0.5.7"></script>
+<script src="/static/i18n.js?v=0.5.9"></script>
 </head>
 <body>
 
@@ -81,9 +81,9 @@
 <header class="topbar">
   <div class="top-l">
     <div class="logo">T</div>
-    <span class="brand">Tela Studio <button type="button" class="ver-tag mono" id="verTag" title="检查版本更新与最佳兼容 Tela 引擎" onclick="openModal('updateModal')">v0.5.7</button></span>
+    <span class="brand">Tela Studio <button type="button" class="ver-tag mono" id="verTag" title="检查版本更新与最佳兼容 Tela 引擎" onclick="openModal('updateModal')">v0.5.9</button></span>
     <button type="button" class="upd-pill hidden" id="topUpdPill" title="查看新版本更新详情" onclick="openModal('updateModal')"></button>
-    <button type="button" class="ver-tag official-pill" id="topOfficialBadge" title="查看原作者正版免费声明与防倒卖退款说明" onclick="openOfficialNoticeModal()"><img src="/static/assets/author_avatar.png?v=0.5.7" alt="" class="official-pill-avatar" id="topOfficialAvatar" /><span id="topOfficialBadgeText">免费正版 · panxxpan</span></button>
+    <button type="button" class="ver-tag official-pill" id="topOfficialBadge" title="查看原作者正版免费声明与防倒卖退款说明" onclick="openOfficialNoticeModal()"><img src="/static/assets/author_avatar.png?v=0.5.9" alt="" class="official-pill-avatar" id="topOfficialAvatar" /><span id="topOfficialBadgeText">免费正版 · panxxpan</span></button>
     <div class="language-switch" role="group" aria-label="Language / 语言" data-i18n-skip>
       <button type="button" data-language="zh-CN" lang="zh-CN" title="简体中文" aria-pressed="true" onclick="I18n.setLanguage('zh-CN')">简体</button>
       <span aria-hidden="true">|</span>
@@ -132,6 +132,10 @@
     </button>
   </div>
 </header>
+<div id="hwUnsupportedBanner" class="hidden" role="alert" style="background:rgba(239,68,68,0.12);border-bottom:1px solid rgba(239,68,68,0.45);color:var(--ink);padding:8px 18px;font-size:12.5px;display:flex;align-items:center;justify-content:center;gap:10px;text-align:center;">
+  <span style="font-weight:700;color:#dc2626;">⚠️ 显卡架构不支持</span>
+  <span id="hwUnsupportedTxt">当前显卡不受官方 Tela 预编译内核支持（GTX 10 系 Pascal sm_61 及更早架构暂不支持；官方内核仅支持 RTX 30/40/50 sm_86+）。</span>
+</div>
 <div class="auto-shutdown-banner hidden" id="autoShutdownBanner" role="status">
   <span id="autoShutdownBannerTxt">⚠️ 队列任务已完成，系统将在 180 秒后自动关机</span>
   <button type="button" class="btn btn-sm" onclick="cancelAutoShutdown()">立即取消关机</button>
@@ -477,17 +481,19 @@
           <div class="drop" id="bVidLastDrop" onclick="pickFile('vidLast')"><div style="font-weight:600;">结束尾帧图</div><div class="sub">画面终点</div></div>
         </div>
         <div id="bv-inp-box" class="stack hidden" style="gap:8px;">
-          <div class="g2">
-            <div class="drop" id="bVidCanvasDrop" onclick="pickFile('vidCanvas')"><div style="font-weight:600;">原视频底板 (--canvas)</div><div class="sub">自动保留原视频音轨</div></div>
+          <div id="bvReframeModeBar"></div>
+          <div class="drop" id="bVidCanvasDrop" onclick="pickFile('vidCanvas')"><div style="font-weight:600;">原视频底板 (--canvas)</div><div class="sub">自动保留原视频音轨</div></div>
+          <div id="bvClassicInpaintWrap" class="stack" style="gap:8px;">
             <div class="drop" id="bVidMaskDrop" onclick="pickFile('vidMask')"><div style="font-weight:600;">黑白遮罩 (--mask)</div><div class="sub">白=重绘 · 黑=保留 · 可选</div></div>
+            <div class="inp-ctrl-row">
+              <label>重绘强度 <input type="number" class="mono" id="bvDenoise" value="0.85" min="0.05" max="1" step="0.05" style="width:62px;" oninput="syncInpaintField('video','denoise',this.value)" /></label>
+              <label>膨胀 <input type="number" class="mono" id="bvMaskGrow" value="0" min="0" max="64" style="width:52px;" oninput="syncInpaintField('video','maskGrow',this.value)" /></label>
+              <label>羽化 <input type="number" class="mono" id="bvMaskFeather" value="8" min="0" max="64" style="width:52px;" oninput="syncInpaintField('video','maskFeather',this.value)" /></label>
+              <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="bvMaskInv" onchange="syncInpaintField('video','maskInvert',this.checked)" /> 反选</label>
+              <label style="display:flex;align-items:center;gap:4px;cursor:pointer;color:var(--blue);font-weight:600;"><input type="checkbox" id="bvFacefix" onchange="syncInpaintField('video','facefix',this.checked)" /> 局部精修</label>
+            </div>
           </div>
-          <div class="inp-ctrl-row">
-            <label>重绘强度 <input type="number" class="mono" id="bvDenoise" value="0.85" min="0.05" max="1" step="0.05" style="width:62px;" oninput="syncInpaintField('video','denoise',this.value)" /></label>
-            <label>膨胀 <input type="number" class="mono" id="bvMaskGrow" value="0" min="0" max="64" style="width:52px;" oninput="syncInpaintField('video','maskGrow',this.value)" /></label>
-            <label>羽化 <input type="number" class="mono" id="bvMaskFeather" value="8" min="0" max="64" style="width:52px;" oninput="syncInpaintField('video','maskFeather',this.value)" /></label>
-            <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="bvMaskInv" onchange="syncInpaintField('video','maskInvert',this.checked)" /> 反选</label>
-            <label style="display:flex;align-items:center;gap:4px;cursor:pointer;color:var(--blue);font-weight:600;"><input type="checkbox" id="bvFacefix" onchange="syncInpaintField('video','facefix',this.checked)" /> 局部精修</label>
-          </div>
+          <div id="bvReframeRoot" class="hidden"></div>
         </div>
         <div id="bv-shots-box" class="stack hidden" style="gap:8px;">
           <div class="seg shots-mode-seg" id="bShotsModeSeg">
@@ -764,6 +770,7 @@
             <label>羽化 <input type="number" class="mono" id="biMaskFeather" value="12" min="0" max="64" style="width:50px;" oninput="syncInpaintField('image','maskFeather',this.value)" /></label>
             <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="biMaskInv" onchange="syncInpaintField('image','maskInvert',this.checked)" /> 反选</label>
             <label style="display:flex;align-items:center;gap:4px;cursor:pointer;color:var(--blue);font-weight:600;"><input type="checkbox" id="biFacefix" onchange="syncInpaintField('image','facefix',this.checked)" /> 高清精修</label>
+            <button type="button" class="btn btn-sm btn-blue" onclick="openImgMaskEditor()">🖌️ 画笔涂抹遮罩</button>
           </div>
         </div>
         <div class="drop" onclick="pickFile('imgRef')">
@@ -911,9 +918,19 @@
               <option value="bf16">BF16 原精度（高显存对比用）</option>
             </select>
           </div>
-          <div id="bUpRelayRow">
-            <div class="lbl">RelayVSR 锐度细节 (detail)</div>
-            <input type="number" class="mono" id="bUpDetail" value="1.0" min="0" max="1" step="0.05" oninput="syncUpscaleField('detail', this.value)" />
+          <div id="bUpRelayRow" class="stack" style="gap:6px;">
+            <div>
+              <div class="lbl">RelayVSR 锐度细节 (detail)</div>
+              <input type="number" class="mono" id="bUpDetail" value="1.0" min="0" max="1" step="0.05" oninput="syncUpscaleField('detail', this.value)" />
+            </div>
+            <div>
+              <div class="lbl">长视频分段模式</div>
+              <select id="bUpChunkMode" onchange="syncUpscaleField('relayvsrChunkMode', this.value)">
+                <option value="auto" selected>自动（v0.5.26+ 流式直通）</option>
+                <option value="custom">手动分段</option>
+                <option value="off">关闭分段</option>
+              </select>
+            </div>
           </div>
           <div id="bUpSeedRow" class="hidden">
             <div class="lbl">SeedVR2 色彩校正</div>
@@ -1173,18 +1190,20 @@
             <div class="drop" id="pVidLastDrop" onclick="pickFile('vidLast')"><div style="font-weight:600;">结束尾帧图</div><div class="sub">--last-frame</div></div>
           </div>
           <div id="pv-inp-box" class="stack hidden" style="gap:8px;">
-            <div class="g2">
-              <div class="drop" id="pVidCanvasDrop" onclick="pickFile('vidCanvas')"><div style="font-weight:600;">原视频底板 (--canvas)</div><div class="sub">自动保留原视频音轨</div></div>
+            <div id="pvReframeModeBar"></div>
+            <div class="drop" id="pVidCanvasDrop" onclick="pickFile('vidCanvas')"><div style="font-weight:600;">原视频底板 (--canvas)</div><div class="sub">自动保留原视频音轨</div></div>
+            <div id="pvClassicInpaintWrap" class="stack" style="gap:8px;">
               <div class="drop" id="pVidMaskDrop" onclick="pickFile('vidMask')"><div style="font-weight:600;">黑白遮罩 (--mask)</div><div class="sub">白=重绘 · 黑=保留</div></div>
+              <div class="inp-ctrl-row">
+                <label>denoise <input type="number" class="mono" id="pvDenoise" value="0.85" min="0.05" max="1" step="0.05" style="width:62px;" oninput="syncInpaintField('video','denoise',this.value)" /></label>
+                <label>grow <input type="number" class="mono" id="pvMaskGrow" value="0" min="0" max="64" style="width:52px;" oninput="syncInpaintField('video','maskGrow',this.value)" /></label>
+                <label>feather <input type="number" class="mono" id="pvMaskFeather" value="8" min="0" max="64" style="width:52px;" oninput="syncInpaintField('video','maskFeather',this.value)" /></label>
+                <label>diff <select id="pvDiffDiff" onchange="syncInpaintField('video','diffDiffusion',this.value)"><option value="auto">auto</option><option value="on">on</option><option value="off">off</option></select></label>
+                <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="pvMaskInv" onchange="syncInpaintField('video','maskInvert',this.checked)" /> invert</label>
+                <label style="display:flex;align-items:center;gap:4px;cursor:pointer;color:var(--blue);font-weight:600;"><input type="checkbox" id="pvFacefix" onchange="syncInpaintField('video','facefix',this.checked)" /> --facefix</label>
+              </div>
             </div>
-            <div class="inp-ctrl-row">
-              <label>denoise <input type="number" class="mono" id="pvDenoise" value="0.85" min="0.05" max="1" step="0.05" style="width:62px;" oninput="syncInpaintField('video','denoise',this.value)" /></label>
-              <label>grow <input type="number" class="mono" id="pvMaskGrow" value="0" min="0" max="64" style="width:52px;" oninput="syncInpaintField('video','maskGrow',this.value)" /></label>
-              <label>feather <input type="number" class="mono" id="pvMaskFeather" value="8" min="0" max="64" style="width:52px;" oninput="syncInpaintField('video','maskFeather',this.value)" /></label>
-              <label>diff <select id="pvDiffDiff" onchange="syncInpaintField('video','diffDiffusion',this.value)"><option value="auto">auto</option><option value="on">on</option><option value="off">off</option></select></label>
-              <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="pvMaskInv" onchange="syncInpaintField('video','maskInvert',this.checked)" /> invert</label>
-              <label style="display:flex;align-items:center;gap:4px;cursor:pointer;color:var(--blue);font-weight:600;"><input type="checkbox" id="pvFacefix" onchange="syncInpaintField('video','facefix',this.checked)" /> --facefix</label>
-            </div>
+            <div id="pvReframeRoot" class="hidden"></div>
           </div>
           <div id="pv-shots-box" class="stack hidden" style="gap:8px;">
             <div class="seg shots-mode-seg" id="pShotsModeSeg">
@@ -2408,6 +2427,7 @@
               <label>diff <select id="piDiffDiff" onchange="syncInpaintField('image','diffDiffusion',this.value)"><option value="auto">auto</option><option value="on">on</option><option value="off">off</option></select></label>
               <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="piMaskInv" onchange="syncInpaintField('image','maskInvert',this.checked)" /> invert</label>
               <label style="display:flex;align-items:center;gap:4px;cursor:pointer;color:var(--blue);font-weight:600;"><input type="checkbox" id="piFacefix" onchange="syncInpaintField('image','facefix',this.checked)" /> --facefix</label>
+              <button type="button" class="btn btn-sm btn-blue" onclick="openImgMaskEditor()">🖌️ 画笔涂抹遮罩</button>
             </div>
           </div>
           <div>
@@ -2653,14 +2673,34 @@
           <span class="sub">自动对齐模型专属修饰词</span>
         </div>
         <div class="stack" style="gap:10px;">
-          <div id="puRelayOptsRow" class="g2">
-            <div>
-              <div class="lbl">细节强化 (detail 0–1)</div>
-              <input type="number" class="mono" id="puDetail" value="1.0" min="0" max="1" step="0.05" oninput="syncUpscaleField('detail', this.value)" />
+          <div id="puRelayOptsRow" class="stack" style="gap:9px;">
+            <div class="g2">
+              <div>
+                <div class="lbl">细节强化 (detail 0–1)</div>
+                <input type="number" class="mono" id="puDetail" value="1.0" min="0" max="1" step="0.05" oninput="syncUpscaleField('detail', this.value)" />
+              </div>
+              <div>
+                <div class="lbl">关键帧步距 (interval ≥1)</div>
+                <input type="number" class="mono" id="puInterval" value="15" min="1" max="120" step="1" oninput="syncUpscaleField('interval', this.value)" />
+              </div>
             </div>
             <div>
-              <div class="lbl">关键帧步距 (interval ≥1)</div>
-              <input type="number" class="mono" id="puInterval" value="15" min="1" max="120" step="1" oninput="syncUpscaleField('interval', this.value)" />
+              <div class="lbl">长视频分段模式</div>
+              <select id="puChunkMode" onchange="syncUpscaleField('relayvsrChunkMode', this.value)">
+                <option value="auto" selected>自动（v0.5.26+ 原生流式直通 / 旧版 >45s 自动切片）</option>
+                <option value="custom">手动指定分段秒数与重叠帧</option>
+                <option value="off">关闭分段（强制单遍直通）</option>
+              </select>
+            </div>
+            <div id="puRelayCustomChunkRow" class="g2 hidden">
+              <div>
+                <div class="lbl">每段时长 (秒)</div>
+                <input type="number" class="mono" id="puChunkSec" value="30" min="5" max="300" step="5" oninput="syncUpscaleField('relayvsrChunkSec', this.value)" />
+              </div>
+              <div>
+                <div class="lbl">重叠帧数 (0–24)</div>
+                <input type="number" class="mono" id="puChunkOverlap" value="0" min="0" max="24" step="1" oninput="syncUpscaleField('relayvsrChunkOverlap', this.value)" />
+              </div>
             </div>
           </div>
           <div id="puSeedOptsRow" class="stack hidden" style="gap:9px;">
@@ -2798,7 +2838,8 @@
           <button class="btn btn-sm hidden" id="stSwapToUp" onclick="handoffActiveToUpscale()">2× 超分</button>
           <button class="btn btn-sm hidden" id="stSwapReuse" onclick="reuseActiveStageMeta()">复用参数</button>
           <button type="button" class="btn btn-sm hidden" id="stSwapClear" onclick="clearActiveStage()" title="仅清空右侧预览区，不删除本地文件">清除预览</button>
-          <a class="btn btn-sm btn-blue hidden" id="stSwapDl" download>下载</a>
+          <button type="button" class="btn btn-sm hidden" id="stSwapReveal" onclick="revealActiveStageFile()" title="打开所在文件夹并定位文件">定位文件</button>
+          <button type="button" class="btn btn-sm btn-blue hidden" id="stSwapDl" onclick="saveAsActiveStage()">另存为</button>
         </div>
       </div>
       <div id="stSwapEmpty" class="empty-stage">
@@ -2884,7 +2925,8 @@
           <button class="btn btn-sm hidden" id="stVidToUp" onclick="handoffActiveToUpscale()">2× 超分</button>
           <button class="btn btn-sm hidden" id="stVidReuse" onclick="reuseActiveStageMeta()">复用参数</button>
           <button type="button" class="btn btn-sm hidden" id="stVidClear" onclick="clearActiveStage()" title="仅清空右侧预览区，不删除本地文件">清除预览</button>
-          <a class="btn btn-sm btn-blue hidden" id="stVidDl" download>下载视频</a>
+          <button type="button" class="btn btn-sm hidden" id="stVidReveal" onclick="revealActiveStageFile()" title="打开所在文件夹并定位文件">定位文件</button>
+          <button type="button" class="btn btn-sm btn-blue hidden" id="stVidDl" onclick="saveAsActiveStage()">另存视频</button>
         </div>
       </div>
       <div id="stVidEmpty" class="empty-stage">
@@ -2914,7 +2956,8 @@
           <button class="btn btn-sm hidden" id="stImgToUp" onclick="handoffActiveToUpscale()">2× 超分</button>
           <button class="btn btn-sm hidden" id="stImgReuse" onclick="reuseActiveStageMeta()">复用参数</button>
           <button type="button" class="btn btn-sm hidden" id="stImgClear" onclick="clearActiveStage()" title="仅清空右侧预览区，不删除本地文件">清除预览</button>
-          <a class="btn btn-sm btn-blue hidden" id="stImgDl" download>保存原图</a>
+          <button type="button" class="btn btn-sm hidden" id="stImgReveal" onclick="revealActiveStageFile()" title="打开所在文件夹并定位文件">定位文件</button>
+          <button type="button" class="btn btn-sm btn-blue hidden" id="stImgDl" onclick="saveAsActiveStage()">另存原图</button>
         </div>
       </div>
       <div id="stImgEmpty" class="empty-stage">
@@ -2942,7 +2985,8 @@
           <button class="btn btn-sm hidden" id="stUpReuse" onclick="reuseActiveStageMeta()">复用参数</button>
           <button class="btn btn-sm hidden" id="stUpAgain" onclick="handoffActiveToUpscale()">继续再超分</button>
           <button type="button" class="btn btn-sm hidden" id="stUpClear" onclick="clearActiveStage()" title="仅清空右侧预览区，不删除本地文件">清除预览</button>
-          <a class="btn btn-sm btn-blue hidden" id="stUpDl" download>下载成片</a>
+          <button type="button" class="btn btn-sm hidden" id="stUpReveal" onclick="revealActiveStageFile()" title="打开所在文件夹并定位文件">定位文件</button>
+          <button type="button" class="btn btn-sm btn-blue hidden" id="stUpDl" onclick="saveAsActiveStage()">另存成片</button>
         </div>
       </div>
       <div id="stUpEmpty" class="empty-stage">
@@ -3292,6 +3336,17 @@
           <button class="btn btn-sm" onclick="browseFolder('cfgModelsDir')">浏览</button>
         </div>
       </div>
+      <div>
+        <div class="lbl">
+          <span>Tela 内核目录（可选 · 留空使用内置 bin/）</span>
+          <span class="sub mono" id="cfgTelaBinStatus"></span>
+        </div>
+        <div style="display:flex;gap:7px;">
+          <input type="text" id="cfgTelaBinDir" placeholder="留空默认使用内置 bin/，或手动指定 tela.exe 所在文件夹" style="flex:1;" />
+          <button type="button" class="btn btn-sm" onclick="browseFolder('cfgTelaBinDir')">浏览</button>
+          <button type="button" class="btn btn-sm" onclick="document.getElementById('cfgTelaBinDir').value=''">恢复默认</button>
+        </div>
+      </div>
         <div class="sw-row">
           <span>允许只读复用 ComfyUI 目录已有 H3 模型 (<code class="mono">COMFYUI_MODELS</code>)</span>
           <label class="sw"><input type="checkbox" id="cfgComfyFallback" checked /><span class="sw-bg"></span></label>
@@ -3615,14 +3670,14 @@
       <!-- Tab 5: About Tela Studio -->
       <div class="cfg-pane hidden" id="cfgPane-about">
         <div class="official-profile-card">
-          <img src="/static/assets/author_avatar.png?v=0.5.7" alt="Shawll (panxxpan)" class="official-avatar" id="aboutAuthorAvatar" data-i18n-skip />
+          <img src="/static/assets/author_avatar.png?v=0.5.9" alt="Shawll (panxxpan)" class="official-avatar" id="aboutAuthorAvatar" data-i18n-skip />
           <div class="official-profile-main">
             <div class="official-profile-head">
               <strong class="mono official-author-name" id="aboutAuthorName" data-i18n-skip>Shawll (panxxpan)</strong>
               <span class="badge b-blue">原作者 · 永久免费开源</span>
             </div>
             <div class="about-ver-row">
-              <span class="mono sub" id="aboutVerLine" data-i18n-skip>Tela Studio v0.5.7 · Best Engine: tela v0.5.25</span>
+              <span class="mono sub" id="aboutVerLine" data-i18n-skip>Tela Studio v0.5.9 · Best Engine: tela v0.5.26</span>
               <span class="badge b-green" id="aboutIntegrityBadge">✓ 校验通过</span>
             </div>
             <div class="official-social-links">
@@ -3791,7 +3846,7 @@
           <button type="button" class="btn btn-sm" id="btnCheckUpdate" onclick="checkStudioUpdate(true)">立即检查</button>
         </div>
         <div class="upd-ver-row">
-          <span>当前版本 <code class="mono" id="updCurVer" data-i18n-skip>v0.5.7</code></span>
+          <span>当前版本 <code class="mono" id="updCurVer" data-i18n-skip>v0.5.9</code></span>
           <span>最新版本 <code class="mono" id="updLatVer" data-i18n-skip>--</code></span>
           <span class="sub mono" id="updCheckTime"></span>
         </div>
@@ -3819,7 +3874,7 @@
         </div>
         <div class="upd-ver-row">
           <span>当前本机引擎 <code class="mono" id="updTelaLocal">--</code></span>
-          <span>最佳兼容版本 <code class="mono" id="updTelaBest" data-i18n-skip>v0.5.25</code></span>
+          <span>最佳兼容版本 <code class="mono" id="updTelaBest" data-i18n-skip>v0.5.26</code></span>
           <span>完整功能最低要求 <code class="mono" id="updTelaMin" data-i18n-skip>v0.5.1</code></span>
         </div>
         <div style="font-size:12.5px;line-height:1.5;color:var(--ink-2);" id="updTelaSummary">正在核对本机 Tela 引擎与最佳兼容版本...</div>
@@ -4115,7 +4170,7 @@
     </div>
     <div class="modal-b" style="gap:12px;">
       <div class="official-profile-card">
-        <img src="/static/assets/author_avatar.png?v=0.5.7" alt="Shawll (panxxpan)" class="official-avatar" id="officialAuthorAvatar" data-i18n-skip />
+        <img src="/static/assets/author_avatar.png?v=0.5.9" alt="Shawll (panxxpan)" class="official-avatar" id="officialAuthorAvatar" data-i18n-skip />
         <div class="official-profile-main">
           <div class="official-profile-head">
             <strong class="mono official-author-name" id="officialAuthorName" data-i18n-skip>Shawll (panxxpan)</strong>
@@ -4184,7 +4239,7 @@
 
       <div class="alarm-refund-card">
         <div class="alarm-author-row">
-          <img src="/static/assets/author_avatar.png?v=0.5.7" alt="Shawll (panxxpan)" class="alarm-avatar" id="alarmAuthorAvatar" data-i18n-skip />
+          <img src="/static/assets/author_avatar.png?v=0.5.9" alt="Shawll (panxxpan)" class="alarm-avatar" id="alarmAuthorAvatar" data-i18n-skip />
           <div class="alarm-author-meta">
             <div>本软件 Tela Studio 由原作者 <strong class="mono" data-i18n-skip>Shawll (panxxpan)</strong> 永久免费开源发布</div>
             <div class="official-social-links">
@@ -4252,6 +4307,42 @@
   </div>
 </div>
 
+<div class="mask" id="imgMaskEditorModal" onclick="if(event.target===this)closeImgMaskEditor()">
+  <div class="modal" style="max-width:960px;width:96vw;">
+    <div class="modal-h">
+      <span>生图局部重绘 · 可视化遮罩编辑器</span>
+      <button type="button" class="btn btn-sm" onclick="closeImgMaskEditor()">关闭</button>
+    </div>
+    <div class="modal-b" style="gap:10px;">
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;">
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+          <button type="button" class="btn btn-sm btn-blue" id="imMaskTool-brush" onclick="_imMaskSetTool('brush')">画笔</button>
+          <button type="button" class="btn btn-sm" id="imMaskTool-rect" onclick="_imMaskSetTool('rect')">矩形</button>
+          <button type="button" class="btn btn-sm" id="imMaskTool-eraser" onclick="_imMaskSetTool('eraser')">橡皮擦</button>
+          <label style="display:flex;align-items:center;gap:6px;font-size:12px;margin-left:6px;">
+            <span>笔刷大小</span>
+            <input type="range" id="imMaskSize" min="4" max="200" value="36" oninput="_imMaskSetSize(this.value)" style="width:120px;" />
+            <span class="mono" id="imMaskSizeVal" data-i18n-skip>36px</span>
+          </label>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+          <button type="button" class="btn btn-sm" onclick="_imMaskUndo()">撤销</button>
+          <button type="button" class="btn btn-sm" onclick="_imMaskInvert()">反选遮罩</button>
+          <button type="button" class="btn btn-sm" onclick="_imMaskClear()">清空</button>
+        </div>
+      </div>
+      <div style="background:var(--soft);border:1px solid var(--line);border-radius:10px;padding:10px;display:flex;align-items:center;justify-content:center;max-height:66vh;overflow:auto;">
+        <canvas id="imMaskCanvas" style="max-width:100%;max-height:62vh;cursor:crosshair;touch-action:none;border-radius:6px;background:#111;"></canvas>
+      </div>
+      <div class="sub">红色涂抹区将导出为白色（重绘），未涂抹区导出为黑色（保留原图）。</div>
+    </div>
+    <div class="modal-f">
+      <button type="button" class="btn" onclick="closeImgMaskEditor()">取消</button>
+      <button type="button" class="btn btn-blue" id="imMaskApplyBtn" onclick="applyImgMaskEditor()">应用遮罩</button>
+    </div>
+  </div>
+</div>
+
 <script type="importmap">
 {
   "imports": {
@@ -4263,15 +4354,19 @@
     "tela/components/shared-panels": "/static/js/components/shared-panels.js",
     "tela/components/media-prompt": "/static/js/components/media-prompt.js",
     "tela/workspaces/image-upscale": "/static/js/workspaces/image-upscale.js",
+    "tela/workspaces/video-storyboard": "/static/js/workspaces/video-storyboard.js",
     "tela/workspaces/video-swap": "/static/js/workspaces/video-swap.js",
+    "tela/workspaces/video-reframe": "/static/js/workspaces/video-reframe.js",
     "tela/components/stage-gallery": "/static/js/components/stage-gallery.js",
+    "tela/workspaces/task-drawer": "/static/js/workspaces/task-drawer.js",
     "tela/workspaces/preflight-queue": "/static/js/workspaces/preflight-queue.js",
     "tela/workspaces/preset-workshop": "/static/js/workspaces/preset-workshop.js",
+    "tela/workspaces/preset-workshop-io": "/static/js/workspaces/preset-workshop-io.js",
     "tela/workspaces/beginner-wizard": "/static/js/workspaces/beginner-wizard.js",
     "tela/main": "/static/js/main.js"
   }
 }
 </script>
-<script type="module" src="/static/js/main.js?v=0.5.7"></script>
+<script type="module" src="/static/js/main.js?v=0.5.9"></script>
 </body>
 </html>

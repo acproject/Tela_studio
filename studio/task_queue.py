@@ -20,6 +20,7 @@ import subprocess
 import threading
 import time
 from typing import Any, Callable
+from urllib.parse import quote, unquote
 import uuid
 
 KIND_TO_FOLDER: dict[str, str] = {
@@ -64,6 +65,7 @@ _SENSITIVE_PATH_KEYS: frozenset[str] = frozenset(
         "mask_path",
         "input_path",
         "output_path",
+        "preserved_stage1_path",
         "params",
     }
 )
@@ -171,14 +173,14 @@ def resolve_out_path(base_dir: Path, raw_name: str, auto_name: str, ext: str) ->
 
 
 def outputs_url(out_path: Path, output_dir: Path) -> str:
-    """Return ``/outputs/<relative-posix-path>`` if ``out_path`` is inside ``output_dir``, else ``""``."""
+    """Return percent-encoded ``/outputs/<relative-posix-path>`` if inside ``output_dir``, else ``""``."""
     try:
         rel = Path(out_path).resolve().relative_to(Path(output_dir).resolve()).as_posix()
     except (ValueError, OSError):
         return ""
     if not rel or rel == ".":
         return ""
-    return "/outputs/" + rel
+    return "/outputs/" + "/".join(quote(seg, safe="") for seg in rel.split("/"))
 
 
 # ==============================================================================
@@ -288,7 +290,7 @@ def extract_video_last_frame(
         raise RuntimeError("提取视频尾帧失败，请确认本机 FFmpeg 可用且视频文件完整")
 
     width, height = _read_png_dimensions(out_png)
-    out_url = outputs_url(out_png, output_dir) or f"/outputs/uploads/{out_png.name}"
+    out_url = outputs_url(out_png, output_dir) or f"/outputs/uploads/{quote(out_png.name, safe='')}"
     return {
         "ok": True,
         "path": str(out_png),
@@ -358,7 +360,19 @@ class TaskHistoryStore:
         self.history_file = Path(history_file)
         self.max_items = max(1, int(max_items))
         self._lock = threading.Lock()
+        self._dirty: bool = False
+        self._last_save_error: str = ""
         self._items: list[dict[str, Any]] = self._load_from_disk()
+
+    @property
+    def dirty(self) -> bool:
+        with self._lock:
+            return self._dirty
+
+    @property
+    def last_save_error(self) -> str:
+        with self._lock:
+            return self._last_save_error
 
     def _load_from_disk(self) -> list[dict[str, Any]]:
         if not self.history_file.is_file():
@@ -386,7 +400,27 @@ class TaskHistoryStore:
             self._items.insert(0, cleaned)
             if len(self._items) > self.max_items:
                 self._items = self._items[: self.max_items]
-            self._save_locked()
+            self._dirty = True
+            try:
+                self._save_locked()
+            except OSError as exc:
+                self._last_save_error = str(exc)
+                raise
+            self._dirty = False
+            self._last_save_error = ""
+
+    def flush(self) -> tuple[bool, str]:
+        with self._lock:
+            if not self._dirty:
+                return True, ""
+            try:
+                self._save_locked()
+            except OSError as exc:
+                self._last_save_error = str(exc)
+                return False, str(exc)
+            self._dirty = False
+            self._last_save_error = ""
+            return True, ""
 
     def list_items(
         self,
@@ -440,7 +474,14 @@ class TaskHistoryStore:
             before = len(self._items)
             self._items = [it for it in self._items if str(it.get("id") or "") != target_id]
             if len(self._items) < before:
-                self._save_locked()
+                self._dirty = True
+                try:
+                    self._save_locked()
+                except OSError as exc:
+                    self._last_save_error = str(exc)
+                    raise
+                self._dirty = False
+                self._last_save_error = ""
                 return True
         return False
 
@@ -453,7 +494,14 @@ class TaskHistoryStore:
             self._items = [it for it in self._items if str(it.get("id") or "") not in id_set]
             removed = before - len(self._items)
             if removed > 0:
-                self._save_locked()
+                self._dirty = True
+                try:
+                    self._save_locked()
+                except OSError as exc:
+                    self._last_save_error = str(exc)
+                    raise
+                self._dirty = False
+                self._last_save_error = ""
             return removed
 
     def clear(self) -> int:
@@ -461,7 +509,14 @@ class TaskHistoryStore:
             removed = len(self._items)
             if removed > 0:
                 self._items.clear()
-                self._save_locked()
+                self._dirty = True
+                try:
+                    self._save_locked()
+                except OSError as exc:
+                    self._last_save_error = str(exc)
+                    raise
+                self._dirty = False
+                self._last_save_error = ""
             return removed
 
     def count(self) -> int:
@@ -538,9 +593,11 @@ class BatchQueueController:
         self.system_title: str = ""
         self.last_completed: dict[str, Any] | None = None
         self._completion_seq: int = 0
+        self._history_save_error: str = ""
 
         self._worker_running: bool = False
         self._worker_thread: threading.Thread | None = None
+        self._worker_gen: int = 0
         self._idle_event = threading.Event()
         self._idle_event.set()
         self._last_id_base: str = ""
@@ -594,6 +651,8 @@ class BatchQueueController:
             "pending_count": pending_count,
             "total_queued": (1 if active_pub is not None else 0) + pending_count,
             "history_count": self.history_store.count(),
+            "history_dirty": bool(getattr(self.history_store, "dirty", False)),
+            "history_save_error": self._history_save_error,
             "completion_seq": self._completion_seq,
             "last_completed": (
                 public_task(self.last_completed, include_params=False, sanitize_paths=sanitize_paths)
@@ -606,8 +665,15 @@ class BatchQueueController:
         if self._worker_running or self.paused or self.system_busy or not self.pending:
             return
         self._worker_running = True
+        self._worker_gen += 1
+        gen = self._worker_gen
         self._idle_event.clear()
-        thread = threading.Thread(target=self._pump_loop, name="tela-batch-queue", daemon=True)
+        thread = threading.Thread(
+            target=self._pump_loop,
+            args=(gen,),
+            name="tela-batch-queue",
+            daemon=True,
+        )
         self._worker_thread = thread
         thread.start()
 
@@ -660,7 +726,7 @@ class BatchQueueController:
             folder = KIND_TO_FOLDER.get(str(item.get("kind") or ""), "")
             prefix = f"/outputs/{folder}/" if folder else "/outputs/"
             if result_url.startswith(prefix):
-                output_rel = result_url[len(prefix) :]
+                output_rel = unquote(result_url[len(prefix) :])
         if not output_name and output_rel:
             output_name = Path(output_rel).name
         if not output_rel and output_name:
@@ -674,44 +740,101 @@ class BatchQueueController:
         # straight into standalone upscaling (stripped again for LAN/MCP consumers
         # via public_task(..., sanitize_paths=True) -> _SENSITIVE_PATH_KEYS).
         item["output_path"] = str(res_dict.get("path") or "")
+        ps1 = outcome.get("preserved_stage1") or res_dict.get("preserved_stage1")
+        if isinstance(ps1, dict) and (ps1.get("path") or ps1.get("name")):
+            item["preserved_stage1_path"] = str(ps1.get("path") or "")
+            item["preserved_stage1_url"] = str(ps1.get("url") or "")
+            item["preserved_stage1_name"] = str(ps1.get("name") or "")
+        s2_status = str(outcome.get("stage2_verify_status") or res_dict.get("stage2_verify_status") or "").strip()
+        s2_warn = str(outcome.get("stage2_verify_warning") or res_dict.get("stage2_verify_warning") or "").strip()
+        if s2_status:
+            item["stage2_verify_status"] = s2_status
+        if s2_warn:
+            item["stage2_verify_warning"] = s2_warn
 
-    def _pump_loop(self) -> None:
+    def retry_history_flush(self) -> tuple[bool, str]:
+        flush_fn = getattr(self.history_store, "flush", None)
+        if not callable(flush_fn):
+            return True, ""
+        ok, err = flush_fn()
+        with self._lock:
+            self._history_save_error = "" if ok else f"任务历史写入失败：{err}"
+            snap = self._snapshot_locked()
+        self._notify(snap)
+        return ok, err
+
+    def _pump_loop(self, worker_gen: int | None = None) -> None:
+        me = threading.current_thread()
         prior_in_pump = False
-        while True:
-            with self._lock:
-                if self.paused or self.system_busy or not self.pending:
-                    self._worker_running = False
-                    self._idle_event.set()
-                    break
-                item = self.pending.pop(0)
-                item["_pump_continuing"] = prior_in_pump
-                item["status"] = "running"
-                item["started_at"] = datetime.datetime.now().isoformat(timespec="seconds")
-                item["progress_text"] = "正在启动..."
-                self.active = item
-                snap_start = self._snapshot_locked()
-            self._notify(snap_start)
+        exited_cleanly = False
 
-            t0 = time.monotonic()
-            try:
-                raw_outcome = self._run_render_item(item)
-                if isinstance(raw_outcome, dict):
-                    outcome = raw_outcome
-                else:
-                    outcome = {"status": "done", "result": raw_outcome}
-            except Exception as exc:
-                outcome = {"status": "failed", "error": str(exc), "result": None}
-            elapsed = round(time.monotonic() - t0, 1)
+        def _is_owner_locked() -> bool:
+            return (
+                self._worker_thread is me
+                and (worker_gen is None or self._worker_gen == worker_gen)
+            ) or (worker_gen is None and self._worker_thread is None)
 
-            with self._lock:
-                self._apply_outcome_locked(item, outcome, elapsed)
-                self.history_store.prepend(public_task(item, include_params=True, sanitize_paths=False))
-                self._completion_seq += 1
-                self.last_completed = public_task(item, include_params=False, sanitize_paths=False)
-                self.active = None
-                snap_done = self._snapshot_locked()
-            prior_in_pump = True
-            self._notify(snap_done)
+        try:
+            while True:
+                with self._lock:
+                    if self.paused or self.system_busy or not self.pending:
+                        if _is_owner_locked():
+                            self.active = None
+                            self._worker_running = False
+                            self._worker_thread = None
+                            self._idle_event.set()
+                        exited_cleanly = True
+                        return
+                    item = self.pending.pop(0)
+                    item["_pump_continuing"] = prior_in_pump
+                    item["status"] = "running"
+                    item["started_at"] = datetime.datetime.now().isoformat(timespec="seconds")
+                    item["progress_text"] = "正在启动..."
+                    self.active = item
+                    snap_start = self._snapshot_locked()
+                self._notify(snap_start)
+
+                t0 = time.monotonic()
+                try:
+                    raw_outcome = self._run_render_item(item)
+                    if isinstance(raw_outcome, dict):
+                        outcome = raw_outcome
+                    else:
+                        outcome = {"status": "done", "result": raw_outcome}
+                except Exception as exc:
+                    outcome = {"status": "failed", "error": str(exc), "result": None}
+                elapsed = round(time.monotonic() - t0, 1)
+
+                with self._lock:
+                    self._apply_outcome_locked(item, outcome, elapsed)
+                    completed_full = public_task(item, include_params=True, sanitize_paths=False)
+                    completed_brief = public_task(item, include_params=False, sanitize_paths=False)
+                    self._completion_seq += 1
+                    self.last_completed = completed_brief
+                    self.active = None
+
+                hist_err = ""
+                try:
+                    self.history_store.prepend(completed_full)
+                except Exception as exc:
+                    hist_err = f"任务历史写入失败：{exc}"
+
+                with self._lock:
+                    self._history_save_error = hist_err
+                    snap_done = self._snapshot_locked()
+                prior_in_pump = True
+                self._notify(snap_done)
+        finally:
+            if not exited_cleanly:
+                with self._lock:
+                    if _is_owner_locked():
+                        self.active = None
+                        self._worker_running = False
+                        self._worker_thread = None
+                        if self.pending and not self.paused and not self.system_busy:
+                            self._maybe_start_worker_locked()
+                        else:
+                            self._idle_event.set()
 
     def acquire_system_task(self, title: str) -> None:
         """Acquire exclusive lock for a system maintenance task (download/fix_env/quantize/update)."""
@@ -758,6 +881,7 @@ class BatchQueueController:
         batch_index: int = 1,
         batch_total: int = 1,
         source: str = "webui",
+        batch_base_seed: int | None = None,
     ) -> dict[str, Any]:
         kind_norm = (kind or "").strip().lower()
         if kind_norm not in VALID_RENDER_KINDS:
@@ -789,6 +913,7 @@ class BatchQueueController:
                 "out_name": str(out_name or ""),
                 "seed": int(seed),
                 "seed_mode": seed_mode_norm,
+                "batch_base_seed": int(seed) if batch_base_seed is None else int(batch_base_seed),
                 "batch_group": str(batch_group or ""),
                 "batch_index": int(batch_index),
                 "batch_total": int(batch_total),
@@ -851,6 +976,11 @@ class BatchQueueController:
                     "out_name": str(spec.get("out_name") or ""),
                     "seed": int(spec.get("seed") if spec.get("seed") is not None else -1),
                     "seed_mode": seed_mode_norm,
+                    "batch_base_seed": (
+                        int(spec["batch_base_seed"])
+                        if spec.get("batch_base_seed") is not None
+                        else int(spec.get("seed") if spec.get("seed") is not None else -1)
+                    ),
                     "batch_group": str(spec.get("batch_group") or ""),
                     "batch_index": int(spec.get("batch_index") or 1),
                     "batch_total": int(spec.get("batch_total") or 1),

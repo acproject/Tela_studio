@@ -276,6 +276,102 @@ BUILTIN_RECIPES: list[dict[str, Any]] = [
             "seconds": 5,
         },
     },
+    {
+        "id": "builtin_reframe_outpaint",
+        "name": "ReFrame 6步 AI 扩画幅 (16:9⇄9:16)",
+        "short_name": "ReFrame 扩画幅",
+        "short_sub": "16:9⇄9:16 6步补边",
+        "builtin": True,
+        "badge": "扩画幅",
+        "source": "builtin",
+        "schema_version": 2,
+        "target_task": "video",
+        "category": "modes",
+        "recommended_vram_gb": 16,
+        "required_models": ["lora_reframe_h3_v1", "lora_pika_ref2va_6step"],
+        "scene_tags": ["reframe", "outpaint", "6step", "ref2va"],
+        "slots": {
+            "base": {"target_task": "video", "submode": "inpaint", "reframe_mode": "outpaint", "prefer_role": "ref2va", "checkpoint": "auto", "dit_quant": "auto", "aspect": "16:9", "mp": "0.98", "seconds": 5},
+            "sampling": {"preset": "custom", "sampler": "res_multistep", "steps": 0, "cfg": 1.0, "shift": "", "knots": "1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0", "spark_mode": "on", "step_cache": "off", "window_mode": "off"},
+            "loras": {"primary": "ReFrameVideo-H3-LoRA-v1.safetensors", "primary_strength": 1.0, "secondary": "pika_h3_flex_ref2va_v1_bf16.safetensors", "secondary_strength": 1.0, "extra": []},
+            "upscale": {"latent": "off", "pixel": "relayvsr", "pixel_enabled": False},
+            "hardware": {"vram_policy": "auto", "refiner_residency": "auto", "video_codec": "auto", "audio_mode": "forced", "metadata_mode": "embed"},
+            "bonus": {"inpaint": True},
+        },
+        "desc": "原生 FFmpeg + tela 6步 AI 视频扩画幅（16:9⇄9:16/1:1/21:9/4:3/3:4），无损保留原音轨；真人写实/稳机位慢推摇效果最佳。",
+        "params": {
+            "prefer_role": "ref2va",
+            "video_submode": "inpaint",
+            "reframe_mode": "outpaint",
+            "lora": "ReFrameVideo-H3-LoRA-v1.safetensors",
+            "lora_strength": 1.0,
+            "lora2": "pika_h3_flex_ref2va_v1_bf16.safetensors",
+            "lora2_strength": 1.0,
+            "lora_mode": "branch",
+            "sampler": "res_multistep",
+            "steps": 0,
+            "cfg": 1.0,
+            "shift": "",
+            "knots": "1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0",
+            "denoise": 1.0,
+            "diff_diffusion": "off",
+            "spark_mode": "on",
+            "step_cache": "off",
+            "window_mode": "off",
+            "audio_mode": "forced",
+            "aspect": "16:9",
+            "mp": "0.98",
+            "seconds": 5,
+        },
+    },
+    {
+        "id": "builtin_reframe_erase",
+        "name": "ReFrame 6步 局部涂抹救片 (去杂物)",
+        "short_name": "ReFrame 去杂物",
+        "short_sub": "框选/涂抹去穿帮",
+        "builtin": True,
+        "badge": "救片",
+        "source": "builtin",
+        "schema_version": 2,
+        "target_task": "video",
+        "category": "modes",
+        "recommended_vram_gb": 16,
+        "required_models": ["lora_reframe_h3_v1", "lora_pika_ref2va_6step"],
+        "scene_tags": ["reframe", "erase", "inpaint", "6step", "ref2va"],
+        "slots": {
+            "base": {"target_task": "video", "submode": "inpaint", "reframe_mode": "erase", "prefer_role": "ref2va", "checkpoint": "auto", "dit_quant": "auto", "aspect": "auto", "mp": "0.98", "seconds": 5},
+            "sampling": {"preset": "custom", "sampler": "res_multistep", "steps": 0, "cfg": 1.0, "shift": "", "knots": "1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0", "spark_mode": "on", "step_cache": "off", "window_mode": "off"},
+            "loras": {"primary": "ReFrameVideo-H3-LoRA-v1.safetensors", "primary_strength": 1.0, "secondary": "pika_h3_flex_ref2va_v1_bf16.safetensors", "secondary_strength": 1.0, "extra": []},
+            "upscale": {"latent": "off", "pixel": "relayvsr", "pixel_enabled": False},
+            "hardware": {"vram_policy": "auto", "refiner_residency": "auto", "video_codec": "auto", "audio_mode": "forced", "metadata_mode": "embed"},
+            "bonus": {"inpaint": True},
+        },
+        "desc": "框选/涂抹穿帮杂物并自动矩形块化，配合 24px 缓冲带与无损遮罩干净救片；真人写实/稳机位效果最佳。",
+        "params": {
+            "prefer_role": "ref2va",
+            "video_submode": "inpaint",
+            "reframe_mode": "erase",
+            "lora": "ReFrameVideo-H3-LoRA-v1.safetensors",
+            "lora_strength": 1.0,
+            "lora2": "pika_h3_flex_ref2va_v1_bf16.safetensors",
+            "lora2_strength": 1.0,
+            "lora_mode": "branch",
+            "sampler": "res_multistep",
+            "steps": 0,
+            "cfg": 1.0,
+            "shift": "",
+            "knots": "1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0",
+            "denoise": 1.0,
+            "diff_diffusion": "off",
+            "spark_mode": "on",
+            "step_cache": "off",
+            "window_mode": "off",
+            "audio_mode": "forced",
+            "aspect": "auto",
+            "mp": "0.98",
+            "seconds": 5,
+        },
+    },
 ]
 
 _CONFIG_IO_LOCK = threading.RLock()
@@ -419,6 +515,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "user_mode": "",
     "user_ui_mode": "beginner",  # beginner | pro
     "models_dir": "",
+    "tela_bin_dir": "",
     "extra_models_dirs": [],
     "gpu_device": 0,
     "vram_policy": "auto",  # auto | quality | speed | low_vram
@@ -435,7 +532,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "video_preset": "",  # "" | p1..p7 | ultrafast..placebo
     "comfyui_fallback": True,  # Read-only $COMFYUI_MODELS fallback discovery
     "llm_provider": "api",  # api | local_agent
-    "llm_local_agent": "auto",  # auto | claude | codex | gemini | opencode | openclaw | ollama | lmstudio
+    "llm_local_agent": "auto",  # auto | antigravity | zcode | workbuddy | doubao | dsh | gemini | qwen | opencode | ollama | lmstudio | claude | codex | openclaw
     "llm_local_agent_model": "",
     "llm_api_base": "",
     "llm_api_key": "",
@@ -504,6 +601,7 @@ def load_config() -> dict[str, Any]:
     cfg["ram_budget_mode"] = _normalize_ram_budget_mode(cfg.get("ram_budget_mode"))
     cfg["ram_budget_custom_gb"] = max(0.0, round(_safe_float(cfg.get("ram_budget_custom_gb"), 0.0), 1))
     cfg["spill_dir"] = str(cfg.get("spill_dir") or "").strip()
+    cfg["tela_bin_dir"] = str(cfg.get("tela_bin_dir") or "").strip().strip('"')
     cfg["text_quant"] = app_attr("_normalize_text_quant", _normalize_text_quant)(str(cfg.get("text_quant") or "auto"))
     cfg["text_int4"] = cfg["text_quant"] == "int4"
     cfg["preview_mode"] = app_attr("_normalize_preview_mode", _normalize_preview_mode)(cfg.get("preview_mode"))

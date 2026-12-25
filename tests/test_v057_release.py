@@ -81,8 +81,10 @@ class V057ReleaseTests(unittest.TestCase):
                 "post_upscale_cmd": ["stage2"],
                 "stage2_tmp_path": str(stage2_tmp),
             }
-            with patch.object(studio_app, "TASKS", FakeTasks()), patch(
-                "studio.services.generation_runner._enforce_worker_integrity"
+            with (
+                patch.object(studio_app, "TASKS", FakeTasks()),
+                patch("studio.services.generation_runner._enforce_worker_integrity"),
+                patch("studio.services.generation_runner._verify_stage2_output_media", return_value=("verified", "")),
             ):
                 rc = _execute_planned_tela_cmds(plan, {}, out_path, out_path, False)
 
@@ -177,7 +179,7 @@ class V057ReleaseTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         canvas_js = (root / "studio" / "static" / "canvas" / "tela-canvas.js").read_text(encoding="utf-8")
         canvas_css = (root / "studio" / "static" / "canvas" / "tela-canvas.css").read_text(encoding="utf-8")
-        self.assertIn("PATCH_CURRENT_VERSION = '1.0.11'", canvas_js)
+        self.assertIn("PATCH_CURRENT_VERSION = '1.0.12'", canvas_js)
         self.assertIn("async function resumeRunningNodes()", canvas_js)
         self.assertIn("void resumeRunningNodes();", canvas_js)
         self.assertIn(".tc-node-top > *,.tc-node-scroll > *{flex-shrink:0;}", canvas_css)

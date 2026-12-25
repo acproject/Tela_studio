@@ -24,8 +24,8 @@ from tests.test_v055_features import _cfg, _doc, _setup_mock_models
 
 class TestV056Features(unittest.TestCase):
     def test_v056_versions_and_integrity(self):
-        self.assertEqual(studio_app.STUDIO_VERSION, "0.5.7")
-        self.assertEqual(studio_app.BEST_TELA_VERSION, "0.5.25")
+        self.assertEqual(studio_app.STUDIO_VERSION, "0.5.9")
+        self.assertEqual(studio_app.BEST_TELA_VERSION, "0.5.26")
         st = verify_studio_integrity(trigger="startup")
         self.assertTrue(st.get("ok"), st)
 

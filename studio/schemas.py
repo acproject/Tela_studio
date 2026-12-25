@@ -124,6 +124,14 @@ class VideoSwapSharedMixin(CommonGenMixin, LatentUpscalerMixin, ControlNetMixin)
     window_blend: str = "auto"  # auto | pin[:carry] | average | warmup[:steps[:carry]]
     window_rope: str = "local"  # local | global
     audio_mode: str = "generate"  # generate | forced | custom_file | none
+    # Optional same-resolution two-pass handoff (--stop-after-step -> --canvas + --resume-step)
+    dual_pass_enabled: bool = False
+    dual_pass_split_step: int = 0
+    dual_pass_sampler: str = "euler"
+    dual_pass_spark_mode: str = "off"  # off | on | auto
+    dual_pass_lora: str = "none"
+    dual_pass_lora_strength: float = 1.0
+    dual_pass_extra_loras: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class PromptInpaintMixin(MigratedModel):
@@ -189,6 +197,7 @@ class DeleteRefModReq(MigratedModel):
 
 class SettingsReq(MigratedModel):
     models_dir: str | None = None
+    tela_bin_dir: str | None = None
     gpu_device: int | None = None
     vram_policy: str | None = None
     vram_budget_mode: str | None = None  # recommended | low | high | custom | unlimited
@@ -266,6 +275,9 @@ class AnalyzeMediaReq(MigratedModel):
 class AiWritePromptReq(MigratedModel):
     mode: str = "image"  # image | video_standard | video_multiref | video_fl2va
     images: list[str] = []
+    canvas_image: str = ""
+    first_frame_image: str = ""
+    last_frame_image: str = ""
     frame_role: str = ""
     other_refs: list[str] = []
     user_text: str = ""
@@ -388,6 +400,19 @@ class VideoGenReq(VideoSwapSharedMixin, PromptInpaintMixin):
     cfg: float = 1.0
     spark_topk: float | None = None
     audio_mode: str = "generate"  # generate | forced | custom_file | none
+    reframe_mode: str = ""  # "" | "outpaint" | "erase"
+    reframe_target_aspect: str = ""
+    reframe_anchor_x: float = 0.5
+    reframe_anchor_y: float = 0.5
+    reframe_zoom: float = 1.0
+    reframe_regions: list[dict[str, Any]] = Field(default_factory=list)
+    reframe_mask_blend_band: int = 24
+    reframe_auto_first_frame: bool = True
+    reframe_first_frame_path: str = ""
+    reframe_scene_desc: str = ""
+    reframe_target_desc: str = ""
+    reframe_replace_image: str = ""
+    reframe_first_frame_prompt: str = ""
 
 
 class SwapGenReq(VideoSwapSharedMixin):
@@ -443,7 +468,58 @@ class UpscaleReq(MigratedModel):
     batch_count: int = 1
     batch_seed_mode: str = "random"
     gpu_limit: int | None = None
+    relayvsr_chunk_mode: str = "auto"  # auto | custom | off
+    relayvsr_chunk_sec: float = 30.0
+    relayvsr_chunk_overlap_frames: int = 0
     extra_args: str = ""
+
+
+class ReframeFrame0Req(MigratedModel):
+    canvas_path: str
+
+
+class ReframePrepareReq(MigratedModel):
+    canvas_path: str
+    mode: str = "outpaint"
+    target_aspect: str = "16:9"
+    mp: str = "0.98"
+    size: str = ""
+    anchor_x: float = 0.5
+    anchor_y: float = 0.5
+    zoom: float = 1.0
+    regions: list[dict[str, Any]] = Field(default_factory=list)
+    mask_blend_band: int = 24
+    scene_desc: str = ""
+    target_desc: str = ""
+    seconds: float = 0.0
+    replace_ref_image: str = ""
+    first_frame_prompt: str = ""
+
+
+class ReframeFirstFrameReq(ReframePrepareReq):
+    seed: int = 42
+    steps: int = 6
+
+
+class ReframeAnalyzeReq(MigratedModel):
+    canvas_path: str = ""
+    mode: str = "outpaint"
+    target_aspect: str = "16:9"
+    mp: str = "0.98"
+    size: str = ""
+    anchor_x: float = 0.5
+    anchor_y: float = 0.5
+    zoom: float = 1.0
+    regions: list[dict[str, Any]] = Field(default_factory=list)
+    replace_ref_image: str = ""
+    user_note: str = ""
+    seconds: float = 5.0
+    has_picture_ref: bool = True
+
+
+class ReframePolishReq(ReframeAnalyzeReq):
+    scene_desc: str = ""
+    target_desc: str = ""
 
 
 class PreviewCmdReq(MigratedModel):
@@ -464,6 +540,19 @@ class GalleryStarReq(MigratedModel):
     rel: str = ""
     name: str = ""
     starred: bool | None = None
+
+
+class SaveAsMediaReq(MigratedModel):
+    kind: str = ""
+    rel: str = ""
+    url: str = ""
+    default_name: str = ""
+
+
+class RevealFileReq(MigratedModel):
+    kind: str = ""
+    rel: str = ""
+    url: str = ""
 
 
 class AutoShutdownArmReq(MigratedModel):
@@ -558,6 +647,11 @@ __all__ = [
     "QueuePauseReq",
     "QueueReorderReq",
     "RefModBuildReq",
+    "ReframeAnalyzeReq",
+    "ReframeFirstFrameReq",
+    "ReframeFrame0Req",
+    "ReframePolishReq",
+    "ReframePrepareReq",
     "SaveRecipeReq",
     "SettingsReq",
     "StorageDedupReq",

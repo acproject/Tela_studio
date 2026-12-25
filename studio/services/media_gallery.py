@@ -44,6 +44,7 @@ from studio.compilers.solver_guards import _plan_readiness, compute_vram_budget_
 from studio.compilers.specs_features import _compute_pipeline_stage_sizes
 from studio.core.config_store import _fallback_model_roots, load_config
 from studio.core.context import (
+    DEFAULT_CONTEXT,
     OUTPUT_DIR,
     ROOT_DIR,
     STUDIO_DIR,
@@ -1064,7 +1065,9 @@ def _split_storyboard_video_by_shots(
             rel_posix = clip_path.resolve().relative_to(vid_root).as_posix()
         except (ValueError, OSError):
             rel_posix = clip_path.name
-        clip_url = outputs_url(clip_path, out_dir) or f"/outputs/videos/{rel_posix}"
+        clip_url = outputs_url(clip_path, out_dir) or (
+            "/outputs/videos/" + "/".join(quote(seg, safe="") for seg in rel_posix.split("/"))
+        )
         write_meta_fn(clip_path, {
             "kind": "video",
             "created_at": datetime.datetime.now().isoformat(timespec="seconds"),
@@ -1251,6 +1254,9 @@ def get_studio_status() -> dict[str, Any]:
             "commit_avail_gb": doctor["commit_avail_gb"],
             "pagefile_gb": doctor["pagefile_gb"],
             "tela_exe_ok": tela_exe.is_file(),
+            "effective_tela_exe": str(tela_exe),
+            "effective_tela_dir": str(tela_exe.parent),
+            "default_bin_dir": str(app_attr("BIN_DIR", DEFAULT_CONTEXT.BIN_DIR)),
             "cublas_ok": cuda_info["ok"],
             "cuda_toolkit": cuda_info.get("toolkit", "cu12"),
             "cuda_missing_dlls": cuda_info["missing_dlls"],
@@ -1337,7 +1343,7 @@ async def upload_media_file(file: UploadFile) -> dict[str, Any]:
     else:
         media_type = "image"
         meta = probe_fn(dst)
-    item_url = f"/outputs/uploads/{out_name}"
+    item_url = outputs_url(dst, Path(app_attr("OUTPUT_DIR", OUTPUT_DIR))) or f"/outputs/uploads/{quote(out_name, safe='')}"
     thumb_url = (
         _thumb_url_for_output(item_url, width=360, version=int(dst.stat().st_mtime))
         if media_type in ("image", "video")
@@ -1521,11 +1527,12 @@ def list_gallery_items(
                 g_aspect = str(params_meta.get("aspect") or ("9:16" if item_kind == "image" else "16:9"))
                 g_orient = "portrait" if g_aspect in ("9:16", "3:4") else ("square" if g_aspect == "1:1" else "landscape")
             st_stat = p.stat()
-            item_url = f"/outputs/{folder}/{rel_posix}"
+            item_url = f"/outputs/{quote(folder)}/" + "/".join(quote(seg) for seg in rel_posix.split("/"))
             created_iso = str(
                 meta_obj.get("created_at")
                 or datetime.datetime.fromtimestamp(st_stat.st_mtime).isoformat(timespec="seconds")
             )
+            orig_rel_posix = f"{sub}{orig_pair.name}"
             item_entry: dict[str, Any] = {
                 "kind": item_kind,
                 "name": p.name,
@@ -1533,7 +1540,7 @@ def list_gallery_items(
                 "path": str(p),
                 "url": item_url,
                 "thumb_url": _thumb_url_for_output(item_url, width=360, version=int(st_stat.st_mtime)),
-                "orig_url": f"/outputs/{folder}/{sub}{orig_pair.name}" if orig_pair.is_file() else "",
+                "orig_url": (f"/outputs/{quote(folder)}/" + "/".join(quote(seg) for seg in orig_rel_posix.split("/"))) if orig_pair.is_file() else "",
                 "mtime": st_stat.st_mtime,
                 "time_str": datetime.datetime.fromtimestamp(st_stat.st_mtime).strftime("%m-%d %H:%M"),
                 "created_at": created_iso,
@@ -1555,8 +1562,7 @@ def list_gallery_items(
                         if src_p.is_file() and src_p.suffix.lower() in _UPSCALE_SOURCE_EXTS:
                             out_resolved = out_dir.resolve()
                             if src_p.is_relative_to(out_resolved):
-                                src_rel = src_p.relative_to(out_resolved).as_posix()
-                                item_entry["source_url"] = f"/outputs/{src_rel}"
+                                item_entry["source_url"] = outputs_url(src_p, out_resolved)
                             else:
                                 item_entry["source_url"] = f"/api/upscale-source?rel={quote(rel_posix)}"
                             item_entry["source_name"] = src_p.name
@@ -1765,7 +1771,9 @@ def concat_storyboard_service(req: StoryboardConcatReq) -> dict[str, Any]:
     ts = datetime.datetime.now().strftime("%m%d_%H%M%S")
     out_path = resolve_out_path(vid_root, req.out_name, f"storyboard_concat_{ts}.mp4", ".mp4")
     out_rel = out_path.resolve().relative_to(vid_root.resolve()).as_posix()
-    out_url = outputs_url(out_path, out_dir) or f"/outputs/videos/{out_rel}"
+    out_url = outputs_url(out_path, out_dir) or (
+        "/outputs/videos/" + "/".join(quote(seg, safe="") for seg in out_rel.split("/"))
+    )
 
     safe_io_fn = app_attr("_safe_tela_io_dir", _safe_tela_io_dir)
     concat_list = safe_io_fn() / f"concat_{ts}_{uuid.uuid4().hex[:6]}.txt"

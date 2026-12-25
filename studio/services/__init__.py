@@ -210,6 +210,16 @@ from studio.services.model_env_ops import (
     start_download_models_service,
     start_quantize_service,
 )
+from studio.services.reframe_ai import (
+    run_reframe_ai_analyze,
+    run_reframe_ai_polish,
+)
+from studio.services.reframe_service import (
+    run_reframe_first_frame_completion,
+    run_reframe_first_frame_service,
+    run_reframe_frame0_service,
+    run_reframe_prepare_service,
+)
 
 __all__ = [
     "AUTO_SHUTDOWN",
@@ -391,6 +401,12 @@ __all__ = [
     "run_llm_unload_local",
     "run_local_agent_chat",
     "run_polish_prompt",
+    "run_reframe_ai_analyze",
+    "run_reframe_ai_polish",
+    "run_reframe_first_frame_completion",
+    "run_reframe_first_frame_service",
+    "run_reframe_frame0_service",
+    "run_reframe_prepare_service",
     "run_swap_watch_prompt",
     "save_settings_service",
     "scan_model_directory_service",

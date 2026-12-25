@@ -7,7 +7,7 @@ import {
   state, DEFAULT_STEP, SchemaMigrator, saveWorkspacePrefs,
 } from '../core/store-schema.js';
 import {
-  esc, numOr, toast, registerActions, invokeAction, _parseSizePairJs, getActiveCanvasSize, buildThumbUrl,
+  esc, numOr, toast, registerActions, invokeAction, _parseSizePairJs, getActiveCanvasSize,
 } from '../core/binding-actions.js';
 import {
   callApiJson, fetchWithAbort, showRunningTask, callStartTaskWatch,
@@ -27,16 +27,15 @@ import {
   _formatRefWithModifiers, _normalizeRefmodItems, loadPromptBank,
 } from '../components/media-prompt.js';
 import {
-  renderUpscaleDrops, syncImgField, syncInpaintField, syncUpscaleField,
+  syncImgField, syncInpaintField, syncUpscaleField,
 } from './image-upscale.js';
 import {
-  _shotBaseName, aiVideoPrompt, applyFieldHighlights, clearVidDub, clearVidExtend, drawSig,
+  _findSameFamilyLoraForRole, _shotBaseName, aiVideoPrompt, applyFieldHighlights, clearVidDub, clearVidExtend, drawSig,
   enforceManualFoolproofing, onVidDurPreset, resolveSwapExtraRoles, setSwapEngine, setVidSubmode, syncBeginnerRecipeSelect,
   syncExtendField, syncSwapField, syncVidField, toggleExpertOverride, updateBeginnerSyncBanner,
 } from './video-swap.js';
-import {
-  applyMetaParamsToWorkspace, extractLastFrameToVideo, syncGalleryForCompletedTask,
-} from '../components/stage-gallery.js';
+import { applyQueueSnapshot } from './task-drawer.js';
+import { augmentVideoReframePayload, validateVideoReframe } from './video-reframe.js';
 
 function _pqGetI18n() {
   return typeof I18n !== 'undefined' ? I18n : globalThis.I18n;
@@ -52,7 +51,7 @@ function _pqSetVal(id, v) {
 export async function loadStatus() {
   try {
     appStatus = await callApiJson('/api/status');
-    document.getElementById('verTag').textContent = 'v' + (appStatus.version || '0.5.7');
+    document.getElementById('verTag').textContent = 'v' + (appStatus.version || '0.5.9');
     const wasBooted = !!window._booted;
     const savedUiMode = appStatus.config?.user_ui_mode;
     if (savedUiMode && !wasBooted) mode = savedUiMode === 'pro' ? 'pro' : 'beginner';
@@ -183,6 +182,31 @@ export function deleteSelectedCustomRecipe() {
   deleteRecipe(id);
 }
 
+function _pqBasename(v) {
+  return String(v || '').trim().replace(/\\/g, '/').split('/').pop().toLowerCase();
+}
+
+function _pqMatchLoraFile(loras, rawVal) {
+  const raw = String(rawVal || '').trim();
+  if (!raw || raw === 'none' || raw === 'auto' || raw.startsWith('auto_')) return raw;
+  const rawLow = raw.toLowerCase();
+  const base = _pqBasename(raw);
+  const exact = (loras || []).find(l => String(l?.filename || '').toLowerCase() === rawLow);
+  if (exact) return exact.filename;
+  const byBase = (loras || []).find(l => _pqBasename(l?.filename) === base);
+  return byBase ? byBase.filename : raw;
+}
+
+function _pqMatchOptionVal(sel, rawVal, allowDisabled = true) {
+  if (!sel || !rawVal) return '';
+  const opts = [...(sel.options || [])].filter(o => allowDisabled || !o.disabled);
+  const exact = opts.find(o => o.value === rawVal);
+  if (exact) return exact.value;
+  const base = _pqBasename(rawVal);
+  const byBase = opts.find(o => o.value && _pqBasename(o.value) === base);
+  return byBase ? byBase.value : '';
+}
+
 export function applyRecipe(id, opts = {}) {
   const r = recipes.find(x => x.id === id);
   if (!r) return;
@@ -194,6 +218,16 @@ export function applyRecipe(id, opts = {}) {
   const dits = (appStatus?.models?.available_dit || []).filter(d => d.role !== 'image');
   const loras = appStatus?.models?.available_loras || [];
   const dwds = appStatus?.models?.available_dwd_adapters || [];
+  const dp = p.dual_pass_enabled ? {
+    enabled: true,
+    splitStep: Math.round(Number(p.dual_pass_split_step) || 0),
+    sampler: p.dual_pass_sampler || 'euler',
+    sparkMode: p.dual_pass_spark_mode || 'off',
+    lora: _pqMatchLoraFile(loras, p.dual_pass_lora || 'none'),
+    loraStrength: Number(p.dual_pass_lora_strength ?? 1.0),
+    extraLoras: Array.isArray(p.dual_pass_extra_loras) ? p.dual_pass_extra_loras.filter(x => x && x.file).map(x => ({ ...x, file: _pqMatchLoraFile(loras, x.file) })) : [],
+  } : { enabled: false, splitStep: 0, sampler: 'euler', sparkMode: 'off', lora: 'none', loraStrength: 1.0, extraLoras: [] };
+  state.video.dualPass = dp;
 
   const expOverride = p.expert_override ?? p.expertOverride;
   if (isCustom && typeof expOverride === 'boolean' && expOverride !== expertOverride) {
@@ -227,14 +261,15 @@ export function applyRecipe(id, opts = {}) {
 
   const lora2El = document.getElementById('pvLora2');
   const lora2StrEl = document.getElementById('pvLora2Str');
-  if (isCustom && p.lora2 && lora2El && [...lora2El.options].some(o => o.value === p.lora2)) {
-    lora2El.value = p.lora2;
+  const matchedLora2 = (isCustom && p.lora2) ? _pqMatchOptionVal(lora2El, p.lora2) : '';
+  if (matchedLora2) {
+    lora2El.value = matchedLora2;
     if (lora2StrEl && p.lora2_strength != null) lora2StrEl.value = p.lora2_strength;
   } else {
     if (lora2El) lora2El.value = '';
     if (lora2StrEl) lora2StrEl.value = 0.8;
   }
-  state.video.extraLoras = (isCustom && Array.isArray(p.extra_loras)) ? p.extra_loras.map(x => ({ ...x })) : [];
+  state.video.extraLoras = (isCustom && Array.isArray(p.extra_loras)) ? p.extra_loras.map(x => ({ ...x, file: _pqMatchLoraFile(loras, x?.file) })) : [];
   renderExtraLoras('video');
 
   // DWD adapter (explicitly cleared unless recipe requests one)
@@ -251,20 +286,13 @@ export function applyRecipe(id, opts = {}) {
   const targetRole = inferVideoTargetRoleJs();
   let chosenLora = 'none';
   if (p.lora === 'none') chosenLora = 'none';
-  else if (p.lora === 'auto_lightx2v') {
-    chosenLora = loras.find(l => l.filename.toLowerCase().includes('fl2v_turbo_8step'))?.filename || 'auto';
-  } else if (p.lora === 'auto_anyflow2') {
-    const af = loras.find(l => l.filename.toLowerCase().includes('anyflow') && l.role === targetRole)
-      || loras.find(l => l.filename.toLowerCase().includes('anyflow'));
-    chosenLora = af ? af.filename : 'auto';
-  } else if (p.lora === 'auto_pika') {
-    const pk = loras.find(l => l.filename.toLowerCase().includes('pika') && l.role === targetRole)
-      || loras.find(l => l.filename.toLowerCase().includes('pika'));
-    chosenLora = pk ? pk.filename : 'auto';
+  else if (String(p.lora || '').startsWith('auto_')) {
+    const resolved = _pqResolvePresetLora(p.lora, targetRole);
+    chosenLora = (resolved && resolved !== 'none' && !resolved.startsWith('auto_')) ? resolved : 'auto';
   } else if (p.lora) {
     const sel = document.getElementById('pvLora');
-    const canUse = [...(sel?.options || [])].some(o => o.value === p.lora && (expertOverride || !o.disabled));
-    chosenLora = canUse ? p.lora : 'auto';
+    const matched = _pqMatchOptionVal(sel, p.lora, expertOverride);
+    chosenLora = matched || 'auto';
   }
   syncVidField('lora', chosenLora, { skipAlign: true });
   syncVidField('loraStr', p.lora_strength != null ? p.lora_strength : 1.0);
@@ -324,6 +352,7 @@ export function applyRecipe(id, opts = {}) {
   renderRecipePills();
   updateBeginnerSyncBanner();
   drawSig();
+  invokeAction('renderProDualPassBanner');
   schedulePreview(true);
   toast('已应用流派：' + (r.builtin ? r.name : i18n.protect(r.name)));
 }
@@ -363,7 +392,16 @@ export async function saveCurrentAsRecipe() {
     text_encoder: document.getElementById('pvTextEnc').value,
     expert_override: !!expertOverride,
     aspect: state.video.aspect, mp: state.video.mp, seconds: state.video.seconds,
-    size: state.video.aspect === 'custom' ? getActiveCanvasSize('video') : ''
+    size: state.video.aspect === 'custom' ? getActiveCanvasSize('video') : '',
+    ...(state.video.dualPass?.enabled ? {
+      dual_pass_enabled: true,
+      dual_pass_split_step: Math.round(Number(state.video.dualPass.splitStep) || 0),
+      dual_pass_sampler: state.video.dualPass.sampler || 'euler',
+      dual_pass_spark_mode: state.video.dualPass.sparkMode || 'off',
+      dual_pass_lora: state.video.dualPass.lora || 'none',
+      dual_pass_lora_strength: Number(state.video.dualPass.loraStrength ?? 1.0),
+      dual_pass_extra_loras: (state.video.dualPass.extraLoras || []).filter(x => x && x.file).map(x => ({ ...x })),
+    } : {}),
   };
   try {
     const res = await callApiJson('/api/recipes', { method: 'POST', body: JSON.stringify({ name: name.trim(), params }) });
@@ -483,18 +521,27 @@ function _pqInferVideoOverlayRole(out) {
 function _pqResolvePresetLora(rawLora, preferRole = '') {
   if (!rawLora || rawLora === 'none' || rawLora === 'auto') return rawLora || 'none';
   const loras = appStatus?.models?.available_loras || [];
+  if (!loras.length) return rawLora;
   const fn = l => String(l.filename || '').toLowerCase();
-  const roleOk = l => !preferRole || !l.role || l.role === 'general' || l.role === preferRole;
+  const roleOk = l => !preferRole || !l.role || l.role === 'any' || l.role === 'general' || l.role === preferRole;
   const pick = pred => (preferRole ? loras.find(l => l.role === preferRole && pred(fn(l))) : null) || loras.find(l => roleOk(l) && pred(fn(l)));
   const fb = () => (preferRole ? loras.find(l => l.role === preferRole && /lightx2v|turbo|pika|anyflow/i.test(fn(l)))?.filename : '') || 'none';
   if (rawLora === 'auto_lightx2v') return (preferRole === 'ref2va' ? pick(f => f.includes('ref2v_turbo_8step')) : null)?.filename || pick(f => f.includes('fl2v_turbo_8step') || (f.includes('turbo_8step') && f.includes('lightx2v')))?.filename || fb();
   if (rawLora === 'auto_lightx2v_4step') return pick(f => f.includes('4step') && (f.includes('lightx2v') || f.includes('turbo')))?.filename || pick(f => f.includes('fl2v_turbo_8step'))?.filename || fb();
   if (rawLora === 'auto_anyflow2') return pick(f => f.includes('anyflow'))?.filename || fb();
+  if (rawLora === 'auto_dmad_8step') return pick(f => f.includes('dmad') && f.includes('8step'))?.filename || pick(f => f.includes('dmad'))?.filename || 'none';
+  if (rawLora === 'auto_dmad_4step') return pick(f => f.includes('dmad') && f.includes('4step'))?.filename || pick(f => f.includes('dmad'))?.filename || 'none';
   if (rawLora === 'auto_pika_8step') return pick(f => f.includes('pika') && f.includes('8step'))?.filename || pick(f => f.includes('pika'))?.filename || fb();
   if (rawLora === 'auto_pika') return pick(f => f.includes('pika') && !f.includes('8step'))?.filename || pick(f => f.includes('pika'))?.filename || fb();
   if (preferRole) {
     const cur = loras.find(l => l.filename === rawLora);
-    if (cur && cur.role && cur.role !== 'general' && cur.role !== preferRole) return fb();
+    const lLow = String(rawLora).toLowerCase();
+    const isCross = (cur && cur.role && cur.role !== 'any' && cur.role !== 'general' && cur.role !== preferRole)
+      || (!cur && ((preferRole === 'fl2va' && lLow.includes('ref2v')) || (preferRole === 'ref2va' && lLow.includes('fl2v'))));
+    if (isCross) {
+      const same = _findSameFamilyLoraForRole(rawLora, preferRole);
+      return (same && same !== 'auto') ? same : fb();
+    }
   }
   return rawLora;
 }
@@ -565,6 +612,9 @@ function _pqOverlayBeginnerPreset(kind, body) {
       || (wantRole === 'fl2va' && ckLow.includes('ref2va') && !ckLow.includes('fl2va'))) out.checkpoint = 'auto';
   }
   if (p.lora != null) out.lora = _pqResolvePresetLora(p.lora, wantRole);
+  if ((kind === 'video' || kind === 'swap') && out.dual_pass_enabled && out.dual_pass_lora) {
+    out.dual_pass_lora = _pqResolvePresetLora(String(out.dual_pass_lora), wantRole);
+  }
   return out;
 }
 
@@ -642,6 +692,13 @@ function _pqBuildSwapPayload(forSubmit = false) {
     controlnet_start: numOr(state.swap.controlStart, 0.0),
     controlnet_end: numOr(state.swap.controlEnd, 1.0),
     dials: isPro ? _serializeDials('swap') : [],
+    dual_pass_enabled: !isRemake && !!state.swap.dualPass?.enabled,
+    dual_pass_split_step: (!isRemake && state.swap.dualPass?.enabled) ? Math.round(Number(state.swap.dualPass.splitStep) || 0) : 0,
+    dual_pass_sampler: state.swap.dualPass?.sampler || 'euler',
+    dual_pass_spark_mode: state.swap.dualPass?.sparkMode || 'off',
+    dual_pass_lora: (!isRemake && state.swap.dualPass?.enabled) ? (state.swap.dualPass.lora || 'none') : 'none',
+    dual_pass_lora_strength: Number(state.swap.dualPass?.loraStrength ?? 1.0),
+    dual_pass_extra_loras: (!isRemake && state.swap.dualPass?.enabled) ? (state.swap.dualPass.extraLoras || []).filter(x => x && x.file).map(x => ({ ...x })) : [],
     ..._pqSharedV0521Fields('ps', isPro),
     extra_args: isPro ? document.getElementById('psExtra').value : '',
     expert_override: isPro && expertOverride
@@ -675,6 +732,9 @@ function _pqBuildUpscalePayload() {
     out_name: state.upscale.outName || '',
     batch_count: Number(state.upscale.batchCount) || 1,
     batch_seed_mode: state.upscale.batchSeedMode || 'random',
+    relayvsr_chunk_mode: state.upscale.relayvsrChunkMode || 'auto',
+    relayvsr_chunk_sec: Math.max(5, Math.min(300, numOr(state.upscale.relayvsrChunkSec, 30))),
+    relayvsr_chunk_overlap_frames: Math.max(0, Math.min(24, Math.round(numOr(state.upscale.relayvsrChunkOverlap, 0)))),
     extra_args: isPro ? (document.getElementById('puExtra')?.value || '') : ''
   };
 }
@@ -713,7 +773,7 @@ function _pqBuildVideoPayload(forSubmit = false) {
         return copy;
       })
     : [];
-  return _pqOverlayBeginnerPreset('video', {
+  return _pqOverlayBeginnerPreset('video', augmentVideoReframePayload({
     checkpoint: ckptVal,
     lora: state.video.lora, lora_strength: state.video.loraStr,
     lora_mode: isPro ? document.getElementById('pvLoraMode').value : 'auto',
@@ -794,10 +854,17 @@ function _pqBuildVideoPayload(forSubmit = false) {
     controlnet_start: numOr(state.video.controlStart, 0.0),
     controlnet_end: numOr(state.video.controlEnd, 1.0),
     dials: isPro ? _serializeDials('video') : [],
+    dual_pass_enabled: !!state.video.dualPass?.enabled,
+    dual_pass_split_step: state.video.dualPass?.enabled ? Math.round(Number(state.video.dualPass.splitStep) || 0) : 0,
+    dual_pass_sampler: state.video.dualPass?.sampler || 'euler',
+    dual_pass_spark_mode: state.video.dualPass?.sparkMode || 'off',
+    dual_pass_lora: state.video.dualPass?.enabled ? (state.video.dualPass.lora || 'none') : 'none',
+    dual_pass_lora_strength: Number(state.video.dualPass?.loraStrength ?? 1.0),
+    dual_pass_extra_loras: state.video.dualPass?.enabled ? (state.video.dualPass.extraLoras || []).filter(x => x && x.file).map(x => ({ ...x })) : [],
     ..._pqSharedV0521Fields('pv', isPro),
     extra_args: isPro ? document.getElementById('pvExtra').value : '',
     expert_override: isPro && expertOverride
-  });
+  }));
 }
 
 export function buildVideoPayload(forSubmit = false) {
@@ -865,6 +932,7 @@ function _pqValidateVideo() {
     if (!(state.video.multiItems || []).length && !(state.video.refmods || []).length && !state.video.firstPath && !state.video.lastPath) return '多参合拍模式请先添加至少 1 个参考素材、RefMod 或首尾帧';
   }
   if (vsub === 'inpaint') {
+    const rfErr = validateVideoReframe(); if (rfErr) return rfErr;
     if (!state.video.canvasPath) return '局部重绘模式请先上传原视频底板 (--canvas)';
     if (state.video.facefix && !state.video.maskPath) return '开启局部精修 (--facefix) 请同时上传黑白遮罩 (--mask)';
   }
@@ -872,7 +940,7 @@ function _pqValidateVideo() {
   if (vsub === 'dub' && !state.video.dubPath) return '无损配音模式请先上传待配音原视频 (--dub)';
   if (vsub === 'shots') {
     if (!(state.video.shots || []).some(s => (s.prompt || '').trim())) return '请至少填写第 1 镜的分镜提示词';
-  } else if (!state.video.prompt.trim()) {
+  } else if (!(vsub === 'inpaint' && state.video.reframeMode !== 'classic') && !state.video.prompt.trim()) {
     return '请先输入画面与声音描述';
   }
   return '';
@@ -951,12 +1019,41 @@ export function openModelReadinessDetails() {
   if (fold) fold.open = true;
 }
 
+let _pqWorkspaceEpoch = 0;
+let _pqPendingConfirm = null;
+
+export function invalidatePendingPreflight() {
+  _pqWorkspaceEpoch += 1;
+  _pqPendingConfirm = null;
+}
+
+function _pqFreezeSubmission(queueMode = false) {
+  const frozenTask = task;
+  const frozenMode = mode;
+  const frozenEntry = FRONTEND_TASK_REGISTRY[frozenTask] || FRONTEND_TASK_REGISTRY.image;
+  const validationErr = frozenEntry.validateSubmit ? frozenEntry.validateSubmit() : '';
+  const previewParams = frozenEntry.buildPayload(false);
+  const submitParams = frozenEntry.buildPayload(true);
+  return {
+    task: frozenTask,
+    mode: frozenMode,
+    entry: frozenEntry,
+    validationErr,
+    previewParams,
+    submitParams,
+    submitBodyStr: JSON.stringify(submitParams),
+    queueMode: !!queueMode,
+    epoch: _pqWorkspaceEpoch,
+  };
+}
+
 export function schedulePreview(immediate = false) {
+  invalidatePendingPreflight();
   updateStepSummaries();
   if (_workspacePrefsReady) saveWorkspacePrefs();
   if (appStatus) {
     const p = buildTaskPayload(false);
-    const key = JSON.stringify([task, appStatus.config?.models_dir, p.swap_engine, p.video_submode,
+    const key = JSON.stringify([task, appStatus.config?.models_dir, p.swap_engine, p.video_submode, p.reframe_mode,
       p.image_submode, p.checkpoint, p.lora, p.lora2, p.extra_loras, p.text_encoder, p.image_vae, p.upscaler]);
     if (key !== readinessKey) {
       readinessKey = key;
@@ -1265,7 +1362,7 @@ export async function runLivePreview() {
   }
 }
 
-export function openPreflightModal(plan) {
+export function openPreflightModal(plan, targetTask = task) {
   preflightPlan = plan;
   const eff = plan.effective || {};
   const vp = plan.vram_plan || {};
@@ -1281,7 +1378,7 @@ export function openPreflightModal(plan) {
     : (plan.has_warnings ? '未发现阻断性错误，但检测到性能/显存风险提示，建议一键优化或确认后继续。' : '所有 L0–L6 优先级规则与显存安全线已全部通过！');
 
   // Standalone upscale renders only clean upscaler chips
-  const chips = task === 'upscale'
+  const chips = targetTask === 'upscale'
     ? [
         ...(eff.gpu_count > 1 || eff.gpu_device > 0 ? [`GPU #${eff.gpu_device}`] : []),
         `独立超分: ${eff.upscaler || 'relayvsr'}`,
@@ -1335,12 +1432,18 @@ export function openPreflightModal(plan) {
 }
 
 export async function preflightRecheck() {
+  const frozen = _pqFreezeSubmission(pendingQueueMode);
   const pre = await callApiJson('/api/preview-cmd', {
     method: 'POST',
-    body: JSON.stringify({ task, mode, fresh: true, params: buildTaskPayload(false) })
+    body: JSON.stringify({ task: frozen.task, mode: frozen.mode, fresh: true, params: frozen.previewParams })
   });
+  if (task !== frozen.task || mode !== frozen.mode || _pqWorkspaceEpoch !== frozen.epoch) {
+    toast('工作区或参数已变更，已取消旧的预检结果');
+    return;
+  }
   renderConflictsAndVram(pre);
-  openPreflightModal(pre);
+  _pqPendingConfirm = { ...frozen, plan: pre };
+  openPreflightModal(pre, frozen.task);
 }
 
 export async function preflightFixOne(idx) {
@@ -1364,40 +1467,68 @@ export async function preflightFixAll() {
 
 export function confirmPreflightRun() {
   closeModal('preflightModal');
-  submitGeneration(true, pendingQueueMode);
+  const token = _pqPendingConfirm;
+  _pqPendingConfirm = null;
+  if (!token) {
+    submitGeneration(false, pendingQueueMode);
+    return;
+  }
+  const curBodyStr = JSON.stringify(token.entry.buildPayload(true));
+  if (
+    task !== token.task
+    || mode !== token.mode
+    || _pqWorkspaceEpoch !== token.epoch
+    || curBodyStr !== token.submitBodyStr
+  ) {
+    toast('工作区或参数已变更，正在重新检查后提交');
+    submitGeneration(false, pendingQueueMode);
+    return;
+  }
+  submitGeneration(true, token.queueMode, token);
 }
 
-export async function submitGeneration(skipWarningConfirm = false, queueMode = false) {
+export async function submitGeneration(skipWarningConfirm = false, queueMode = false, confirmedToken = null) {
   if (_submittingGen) return;
   if (!modelReadiness?.ready) return toast(modelReadiness?.reasons?.[0] || '正在检查当前模式的模型');
   _submittingGen = true;
-  pendingQueueMode = !!queueMode;
+  pendingQueueMode = !!(confirmedToken ? confirmedToken.queueMode : queueMode);
   try {
-    const entry = FRONTEND_TASK_REGISTRY[task] || FRONTEND_TASK_REGISTRY.image;
-    const validationErr = entry.validateSubmit ? entry.validateSubmit() : '';
-    if (validationErr) {
-      if (mode === 'pro') expandStep(entry.defaultStep);
-      return toast(validationErr);
+    const frozen = confirmedToken || _pqFreezeSubmission(queueMode);
+    if (frozen.validationErr) {
+      if (frozen.mode === 'pro') expandStep(frozen.entry.defaultStep);
+      return toast(frozen.validationErr);
+    }
+    if (task !== frozen.task || mode !== frozen.mode || _pqWorkspaceEpoch !== frozen.epoch) {
+      return toast('工作区或参数已变更，已取消旧的提交');
     }
 
     // Mandatory fresh pre-flight parameter & real-time VRAM check before every launch
     const pre = await callApiJson('/api/preview-cmd', {
       method: 'POST',
-      body: JSON.stringify({ task, mode, fresh: true, params: buildTaskPayload(false) })
+      body: JSON.stringify({ task: frozen.task, mode: frozen.mode, fresh: true, params: frozen.previewParams })
     });
+    if (task !== frozen.task || mode !== frozen.mode || _pqWorkspaceEpoch !== frozen.epoch) {
+      toast('工作区或参数已变更，已取消旧的提交预检');
+      return;
+    }
     renderConflictsAndVram(pre);
     if (pre.has_errors || (pre.has_warnings && !skipWarningConfirm)) {
-      openPreflightModal(pre);
+      _pqPendingConfirm = { ...frozen, plan: pre };
+      openPreflightModal(pre, frozen.task);
       return;
     }
 
     const wasBusy = !!(queueSnap?.active || appStatus?.task?.running || (!queueSnap?.paused && (queueSnap?.pending_count || 0) > 0));
-    const res = await callApiJson(entry.endpoint, { method: 'POST', body: JSON.stringify(buildTaskPayload(true)) });
+    const res = await callApiJson(frozen.entry.endpoint, { method: 'POST', body: frozen.submitBodyStr });
     if (res?.queue) applyQueueSnapshot(res.queue);
+    if (res?.auto_shutdown) applyAutoShutdownSnapshot(res.auto_shutdown);
+    if (res?.auto_shutdown?.cancel_failed || res?.auto_shutdown_warning) {
+      toast(`⚠️ ${res.auto_shutdown_warning || `新任务已入队，但撤销系统定时关机失败：${res.auto_shutdown?.command_error || '请立即重试取消'}`}`);
+    }
     loadPromptBank();
     if (!sseSource) callStartTaskWatch(wasBusy);
     const added = Number(res?.queued || 1);
-    if (added > 1 || queueMode || wasBusy) {
+    if (added > 1 || frozen.queueMode || wasBusy) {
       toast(`已加入批量队列（新增 ${added} 项，队列共 ${res?.queue?.total_queued || added} 项）`);
     }
   } catch (err) {
@@ -1407,372 +1538,6 @@ export async function submitGeneration(skipWarningConfirm = false, queueMode = f
   }
 }
 
-/* ================= TWO-LIST TASK DRAWER (BATCH QUEUE + HISTORY) ================= */
-
-export function openTaskDrawer(tab = 'queue') {
-  const mask = document.getElementById('taskDrawerModal');
-  if (mask) mask.classList.add('open');
-  renderAutoShutdownUi();
-  switchTaskDrawerTab(tab);
-  refreshQueueAndHistory();
-}
-
-export function closeTaskDrawer() {
-  document.getElementById('taskDrawerModal')?.classList.remove('open');
-}
-
-export function switchTaskDrawerTab(tab) {
-  taskDrawerTab = tab === 'history' ? 'history' : 'queue';
-  document.getElementById('tdTabQueue')?.classList.toggle('active', taskDrawerTab === 'queue');
-  document.getElementById('tdTabHistory')?.classList.toggle('active', taskDrawerTab === 'history');
-  document.getElementById('tdPaneQueue')?.classList.toggle('hidden', taskDrawerTab !== 'queue');
-  document.getElementById('tdPaneHistory')?.classList.toggle('hidden', taskDrawerTab !== 'history');
-  if (taskDrawerTab === 'history') loadHistoryList();
-  else renderBatchQueuePane();
-}
-
-export function applyQueueSnapshot(snap) {
-  if (!snap || typeof snap !== 'object') return;
-  queueSnap = snap;
-  if (snap.auto_shutdown) applyAutoShutdownSnapshot(snap.auto_shutdown);
-  syncGalleryForCompletedTask(snap);
-  const totalQ = Number(snap.total_queued || 0);
-  const histCnt = Number(snap.history_count || 0);
-  const setBadge = (id, count) => {
-    const el = document.getElementById(id);
-    if (el) { el.textContent = String(count); el.classList.toggle('idle', count === 0); }
-  };
-  setBadge('taskDrawerBadge', totalQ);
-  setBadge('tdCntQueue', totalQ);
-  setBadge('tdCntHistory', histCnt);
-  if (document.getElementById('taskDrawerModal')?.classList.contains('open')) {
-    renderBatchQueuePane();
-  }
-}
-
-export async function refreshQueueAndHistory() {
-  try {
-    const q = await callApiJson('/api/queue');
-    applyQueueSnapshot(q);
-  } catch {}
-  await loadHistoryList();
-}
-
-export function _kindBadgeLabel(kind) {
-  if (kind === 'swap') return '视频换人';
-  if (kind === 'video') return '视频生成';
-  if (kind === 'image') return '超清生图';
-  if (kind === 'upscale') return '高清超分';
-  return kind || '任务';
-}
-
-export function _statusBadgeLabel(st) {
-  if (st === 'running') return '执行中';
-  if (st === 'queued' || st === 'pending') return '排队中';
-  if (st === 'done') return '成功';
-  if (st === 'failed') return '失败';
-  if (st === 'canceled') return '已取消';
-  return st || '';
-}
-
-export function _seedModeLabel(sm) {
-  if (sm === 'same') return '固定同种子';
-  if (sm === 'increment') return '递增种子';
-  return '随机抽卡';
-}
-
-export function renderBatchQueuePane() {
-  const sumEl = document.getElementById('tdQueueSummary');
-  const pauseBtn = document.getElementById('btnQueuePause');
-  const listEl = document.getElementById('tdQueueList');
-  if (!listEl) return;
-
-  const active = queueSnap?.active || null;
-  const pending = queueSnap?.pending || [];
-  const paused = !!queueSnap?.paused;
-
-  if (pauseBtn) pauseBtn.textContent = paused ? '恢复排队' : '暂停后续排队';
-  if (sumEl) {
-    if (queueSnap?.system_busy) sumEl.textContent = `系统维护中：${queueSnap.system_title || ''}`;
-    else if (active && pending.length) sumEl.textContent = paused ? `执行中 1 项 · 已暂停后续 ${pending.length} 项` : `执行中 1 项 · 排队等待 ${pending.length} 项`;
-    else if (active) sumEl.textContent = '执行中 1 项';
-    else if (pending.length) sumEl.textContent = paused ? `队列已暂停 · 待跑 ${pending.length} 项` : `排队等待 ${pending.length} 项`;
-    else sumEl.textContent = '队列空闲';
-  }
-
-  const parts = [];
-  if (active) {
-    const srcTag = active.source === 'mcp' ? '<span class="td-pill mcp" data-i18n-skip>LAN MCP</span>' : '';
-    const seedTxt = active.seed >= 0 ? `seed=${active.seed}` : '随机种子';
-    parts.push(`<div class="td-card active-run">
-      <div class="td-card-top">
-        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-          <span class="td-pill running">执行中</span>
-          <span class="td-pill canceled">${_kindBadgeLabel(active.kind)}</span>
-          ${srcTag}
-          <span class="td-card-title" data-i18n-skip>${esc(active.title)}</span>
-        </div>
-        <div class="td-ops">
-          <button type="button" class="btn btn-sm" onclick="closeTaskDrawer();openLastTaskLog()">查看日志</button>
-          <button type="button" class="btn btn-sm btn-red" onclick="removeQueueTask('${esc(active.id)}')">停止当前</button>
-        </div>
-      </div>
-      <div class="td-meta-row">
-        <span class="mono" data-i18n-skip>${esc(seedTxt)}</span>
-        ${active.out_name ? `<span class="mono" data-i18n-skip>${esc(active.out_name)}</span>` : ''}
-        <span data-i18n-skip>${esc(active.progress_text || '')}</span>
-      </div>
-      ${active.prompt ? `<div class="td-prompt" data-i18n-skip>${esc(active.prompt.slice(0, 180))}</div>` : ''}
-    </div>`);
-  }
-
-  pending.forEach((it, idx) => {
-    const srcTag = it.source === 'mcp' ? '<span class="td-pill mcp" data-i18n-skip>LAN MCP</span>' : '';
-    const seedTxt = it.seed >= 0 ? `seed=${it.seed}` : '随机种子';
-    parts.push(`<div class="td-card">
-      <div class="td-card-top">
-        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-          <span class="td-pill queued mono" data-i18n-skip>#${idx + 1}</span>
-          <span class="td-pill canceled">${_kindBadgeLabel(it.kind)}</span>
-          ${srcTag}
-          <span class="td-card-title" data-i18n-skip>${esc(it.title)}</span>
-        </div>
-        <div class="td-ops">
-          <button type="button" class="btn btn-sm" ${idx === 0 ? 'disabled' : ''} title="上移" onclick="reorderPendingTask('${esc(it.id)}','up')">↑</button>
-          <button type="button" class="btn btn-sm" ${idx === pending.length - 1 ? 'disabled' : ''} title="下移" onclick="reorderPendingTask('${esc(it.id)}','down')">↓</button>
-          <button type="button" class="btn btn-sm" title="移出队列" onclick="removeQueueTask('${esc(it.id)}')">×</button>
-        </div>
-      </div>
-      <div class="td-meta-row">
-        <span class="mono" data-i18n-skip>${esc(seedTxt)}</span>
-        ${it.batch_total > 1 ? `<span>${_seedModeLabel(it.seed_mode)}</span>` : ''}
-        ${it.out_name ? `<span class="mono" data-i18n-skip>${esc(it.out_name)}</span>` : ''}
-      </div>
-      ${it.prompt ? `<div class="td-prompt" data-i18n-skip>${esc(it.prompt.slice(0, 160))}</div>` : ''}
-    </div>`);
-  });
-
-  listEl.innerHTML = parts.length
-    ? parts.join('')
-    : '<div class="empty-stage" style="padding:28px 16px;"><div style="font-weight:700;color:var(--ink-2);">当前没有运行或排队中的批量任务</div><div class="sub">可在左侧设置「连跑次数」与「种子策略」批量抽卡，或点击「+ 加入队列」连续排单。</div></div>';
-}
-
-export async function toggleQueuePause() {
-  try {
-    const res = await callApiJson('/api/queue/pause', { method: 'POST', body: JSON.stringify({ paused: !queueSnap?.paused }) });
-    if (res.queue) applyQueueSnapshot(res.queue);
-    if (!res.paused && (res.queue?.active || (res.queue?.pending_count || 0) > 0) && !sseSource) callStartTaskWatch(true);
-    toast(res.paused ? '已暂停后续排队（当前任务完成后停止）' : '已恢复批量队列执行');
-  } catch (err) { toast(err.message); }
-}
-
-export async function reorderPendingTask(id, direction) {
-  try {
-    const res = await callApiJson(`/api/queue/${encodeURIComponent(id)}/reorder`, {
-      method: 'POST',
-      body: JSON.stringify({ direction })
-    });
-    if (res.queue) applyQueueSnapshot(res.queue);
-  } catch (err) { toast(err.message); }
-}
-
-export async function removeQueueTask(id) {
-  try {
-    const res = await callApiJson(`/api/queue/${encodeURIComponent(id)}`, { method: 'DELETE' });
-    if (res.queue) applyQueueSnapshot(res.queue);
-    toast(res.action === 'canceling_active' ? '正在停止当前运行任务...' : '已移出批量队列');
-  } catch (err) { toast(err.message); }
-}
-
-export async function clearPendingQueue() {
-  if (!(queueSnap?.pending_count > 0)) return toast('当前没有待跑任务');
-  if (!confirm(_pqGetI18n().text('确定清空全部排队中的待跑任务？'))) return;
-  try {
-    const res = await callApiJson('/api/queue/clear', { method: 'POST' });
-    if (res.queue) applyQueueSnapshot(res.queue);
-    toast(`已清空 ${res.cleared || 0} 条待跑任务`);
-  } catch (err) { toast(err.message); }
-}
-
-export function debouncedLoadHistory() {
-  clearTimeout(historySearchTimer);
-  historySearchTimer = setTimeout(loadHistoryList, 200);
-}
-
-export async function loadHistoryList() {
-  try {
-    const kind = document.getElementById('thKindFilter')?.value || '';
-    const status = document.getElementById('thStatusFilter')?.value || '';
-    const search = (document.getElementById('thSearchInput')?.value || '').trim();
-    const qs = new URLSearchParams({ kind, status, search, limit: '200' }).toString();
-    const data = await callApiJson('/api/history?' + qs);
-    historyItems = data.items || [];
-    const hCntEl = document.getElementById('tdCntHistory');
-    if (hCntEl) {
-      const tot = Number(data.total ?? historyItems.length);
-      hCntEl.textContent = String(tot);
-      hCntEl.classList.toggle('idle', tot === 0);
-    }
-    const validIds = new Set(historyItems.map(x => x.id));
-    historySelected = new Set([...historySelected].filter(id => validIds.has(id)));
-    renderHistoryPane();
-  } catch {}
-}
-
-export function toggleHistorySelectAll(checked) {
-  historySelected.clear();
-  if (checked) historyItems.forEach(it => historySelected.add(it.id));
-  renderHistoryPane();
-}
-
-export function toggleHistorySelectOne(id, checked) {
-  if (checked) historySelected.add(id);
-  else historySelected.delete(id);
-  const selAll = document.getElementById('thSelAll');
-  if (selAll) selAll.checked = historyItems.length > 0 && historyItems.every(it => historySelected.has(it.id));
-}
-
-export function _historyParamsTableHtml(params) {
-  if (!params || typeof params !== 'object') return '';
-  const keys = [
-    'checkpoint', 'lora', 'lora_strength', 'swap_engine', 'video_submode', 'aspect', 'mp', 'megapixels',
-    'seconds', 'duration_mode', 'sampler', 'steps', 'cfg', 'seed', 'out_name',
-    'guidance', 'slg', 'refiner_residency', 'metadata_mode', 'extend_frames', 'extend_soft',
-    'upscaler', 'scale', 'quant', 'detail', 'interval', 'color_fix', 'batch_size', 'overlap', 'tile', 'tile_overlap', 'noise',
-  ];
-  const rows = [];
-  keys.forEach(k => {
-    const v = params[k];
-    if (v !== undefined && v !== null && v !== '') {
-      rows.push(`<tr><td class="mono" data-i18n-skip>${esc(k)}</td><td class="mono" data-i18n-skip>${esc(typeof v === 'object' ? JSON.stringify(v) : String(v))}</td></tr>`);
-    }
-  });
-  if (!rows.length) return '';
-  return `<details class="fold" style="padding:4px 8px;"><summary style="font-size:11.5px;">查看完整参数</summary><table class="td-kv">${rows.join('')}</table></details>`;
-}
-
-export function renderHistoryPane() {
-  const listEl = document.getElementById('tdHistoryList');
-  if (!listEl) return;
-  const selAll = document.getElementById('thSelAll');
-  if (selAll) selAll.checked = historyItems.length > 0 && historyItems.every(it => historySelected.has(it.id));
-  if (!historyItems.length) {
-    listEl.innerHTML = '<div class="empty-stage" style="padding:28px 16px;"><div style="font-weight:700;color:var(--ink-2);">暂无历史任务记录</div><div class="sub">完成的生图、生视频与换人任务会自动持久化到这里，支持回看与重跑。</div></div>';
-    return;
-  }
-  listEl.innerHTML = historyItems.map(it => {
-    const st = it.status || 'done';
-    const checked = historySelected.has(it.id) ? 'checked' : '';
-    const srcTag = it.source === 'mcp' ? '<span class="td-pill mcp" data-i18n-skip>LAN MCP</span>' : '';
-    const outPath = it.output_path || it.result?.path || '';
-    const isImgOut = /\.(png|jpe?g|webp)$/i.test(it.output_rel || it.output_name || it.result_url || '');
-    const canLastFrame = st === 'done' && ['video', 'swap', 'upscale'].includes(it.kind) && !isImgOut && (it.output_rel || it.output_name);
-    const thumbHtml = (st === 'done' && it.result_url)
-      ? `<a href="${esc(it.result_url)}" target="_blank" rel="noopener"><img class="td-thumb" loading="lazy" src="${esc(it.thumb_url || buildThumbUrl(it.result_url, '', 360))}" data-fallback-src="${esc(it.result_url)}" onerror="onThumbImgError(this)" /></a>`
-      : '';
-    const timeTxt = (it.finished_at || it.created_at || '').replace('T', ' ').slice(5, 16);
-    const seedTxt = it.seed >= 0 ? `seed=${it.seed}` : '随机种子';
-    return `<div class="td-card">
-      <div class="td-card-top">
-        <div style="display:flex;align-items:flex-start;gap:7px;min-width:0;flex:1;">
-          <input type="checkbox" ${checked} style="margin-top:3px;width:auto;" onchange="toggleHistorySelectOne('${esc(it.id)}', this.checked)" />
-          <div style="display:flex;flex-direction:column;gap:4px;min-width:0;flex:1;">
-            <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
-              <span class="td-pill ${esc(st)}">${_statusBadgeLabel(st)}</span>
-              <span class="td-pill canceled">${_kindBadgeLabel(it.kind)}</span>
-              ${srcTag}
-              <span class="td-card-title" data-i18n-skip>${esc(it.title)}</span>
-            </div>
-            <div class="td-meta-row">
-              <span class="mono" data-i18n-skip>${esc(timeTxt)}</span>
-              ${it.elapsed_text ? `<span data-i18n-skip>${esc(it.elapsed_text)}</span>` : ''}
-              <span class="mono" data-i18n-skip>${esc(seedTxt)}</span>
-              ${it.output_rel ? `<span class="mono" data-i18n-skip>${esc(it.output_rel)}</span>` : ''}
-            </div>
-          </div>
-        </div>
-        ${thumbHtml}
-      </div>
-      ${it.prompt ? `<div class="td-prompt" data-i18n-skip>${esc(it.prompt.slice(0, 180))}</div>` : ''}
-      ${it.error ? `<div class="td-err" data-i18n-skip>${esc(it.error)}</div>` : ''}
-      <div class="td-ops">
-        <button type="button" class="btn btn-sm btn-blue" onclick="rerunHistoryTask('${esc(it.id)}')">直接重跑</button>
-        <button type="button" class="btn btn-sm" onclick="prefillFromHistory('${esc(it.id)}')">回填修改</button>
-        ${canLastFrame ? `<button type="button" class="btn btn-sm" data-kind="${esc(it.kind)}" data-rel="${esc(it.output_rel || it.output_name)}" onclick="extractLastFrameToVideo(this.dataset.kind, this.dataset.rel)">尾帧续拍</button>` : ''}
-        ${(st === 'done' && outPath) ? `<button type="button" class="btn btn-sm" onclick="handoffHistoryToUpscale('${esc(it.id)}')">2× 超分</button>` : ''}
-        ${(st === 'done' && it.result_url) ? `<a class="btn btn-sm" href="${esc(it.result_url)}" download>下载</a>` : ''}
-        <button type="button" class="btn btn-sm" onclick="deleteHistoryTask('${esc(it.id)}')">删除</button>
-      </div>
-      ${_historyParamsTableHtml(it.params)}
-    </div>`;
-  }).join('');
-}
-
-export async function rerunHistoryTask(id) {
-  try {
-    const res = await callApiJson(`/api/history/${encodeURIComponent(id)}/rerun`, { method: 'POST' });
-    if (res.queue) applyQueueSnapshot(res.queue);
-    if (!sseSource) callStartTaskWatch(true);
-    switchTaskDrawerTab('queue');
-    toast('已按原参数重新加入批量队列');
-  } catch (err) { toast(err.message); }
-}
-
-export function handoffHistoryToUpscale(id) {
-  const it = historyItems.find(x => x.id === id);
-  const outPath = it?.output_path || it?.result?.path || '';
-  if (!it || !outPath) return toast('未找到该历史成片路径');
-  state.upscale.inputPath = outPath;
-  state.upscale.inputUrl = it.result_url || '';
-  state.upscale.inputName = it.output_name || _shotBaseName(outPath);
-  state.upscale.inputMediaType = /\.(png|jpe?g|webp)$/i.test(state.upscale.inputName) ? 'image' : 'video';
-  state.upscale.inputMeta = null;
-  renderUpscaleDrops();
-  setTask('upscale');
-  closeTaskDrawer();
-  toast('已载入至「高清超分」');
-}
-
-export function prefillFromHistory(id) {
-  const it = historyItems.find(x => x.id === id);
-  if (!it || !it.params) return toast('该历史记录缺少可回填参数');
-  applyMetaParamsToWorkspace(it.kind, it.params);
-  closeTaskDrawer();
-  toast('已将历史参数回填到工作台');
-}
-
-export async function deleteHistoryTask(id) {
-  try {
-    await callApiJson(`/api/history/${encodeURIComponent(id)}`, { method: 'DELETE' });
-    historySelected.delete(id);
-    await loadHistoryList();
-    toast('已删除历史记录');
-  } catch (err) { toast(err.message); }
-}
-
-export async function deleteSelectedHistory() {
-  const ids = [...historySelected];
-  if (!ids.length) return toast('请先勾选要删除的历史记录');
-  if (!confirm(_pqGetI18n().text(`确定删除所选 ${ids.length} 条历史记录？`))) return;
-  try {
-    await callApiJson('/api/history/delete-many', { method: 'POST', body: JSON.stringify({ ids }) });
-    historySelected.clear();
-    await loadHistoryList();
-    toast('已完成批量删除');
-  } catch (err) { toast(err.message); }
-}
-
-export async function clearAllHistory() {
-  if (!historyItems.length) return toast('当前没有历史记录');
-  if (!confirm(_pqGetI18n().text('确定清空全部历史任务记录？该操作不可恢复。'))) return;
-  try {
-    await callApiJson('/api/history/clear', { method: 'POST', body: JSON.stringify({ confirm: true }) });
-    historySelected.clear();
-    await loadHistoryList();
-    toast('已清空全部历史任务');
-  } catch (err) { toast(err.message); }
-}
-
 registerActions({
   FRONTEND_TASK_REGISTRY,
   loadStatus, loadRecipes, showRecipeHover, renderRecipePills, deleteSelectedCustomRecipe,
@@ -1780,12 +1545,8 @@ registerActions({
   saveParsedComfyRecipe, buildTaskPayload, renderModelReadiness, openModelReadinessDetails,
   schedulePreview, updateCli, applyFixPatch, renderConflictsAndVram, runLivePreview,
   openPreflightModal, preflightRecheck, preflightFixOne, preflightFixAll, confirmPreflightRun,
-  submitGeneration, openTaskDrawer, closeTaskDrawer, switchTaskDrawerTab, applyQueueSnapshot,
-  refreshQueueAndHistory, _kindBadgeLabel, _statusBadgeLabel, _seedModeLabel,
-  renderBatchQueuePane, toggleQueuePause, reorderPendingTask, removeQueueTask, clearPendingQueue,
-  debouncedLoadHistory, loadHistoryList, toggleHistorySelectAll, toggleHistorySelectOne,
-  _historyParamsTableHtml, renderHistoryPane, rerunHistoryTask, handoffHistoryToUpscale,
-  prefillFromHistory, deleteHistoryTask, deleteSelectedHistory, clearAllHistory,
+  invalidatePendingPreflight,
+  submitGeneration,
   buildSwapPayload, buildVideoPayload,
 });
 Object.assign(globalThis, { FRONTEND_TASK_REGISTRY });
