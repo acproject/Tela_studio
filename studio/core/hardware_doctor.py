@@ -260,10 +260,15 @@ def find_tool(name: str, *, refresh_path: bool = True) -> str:
     local_bin = bin_dir / exe_name
     if local_bin.is_file():
         return str(local_bin)
-    candidates = [shutil_mod.which(name)] if shutil_mod.which(name) else []
+    candidates: list[str] = []
     if os_mod.name != "nt":
-        # /usr/local/bin may contain a dynamically linked build missing older libx264.
+        # Prefer distro-packaged full builds. Editor-bundled PATH entries can be
+        # stripped static builds missing filters (e.g. crop/setsar), and
+        # /usr/local/bin may hold a dynamically linked build missing older libx264.
         candidates.extend(str(p) for p in (Path("/usr/bin") / exe_name, Path("/bin") / exe_name))
+    which_found = shutil_mod.which(name)
+    if which_found:
+        candidates.append(which_found)
     for found in candidates:
         if found and Path(found).is_file():
             if os_mod.name == "nt" or _tool_runs(found, "-version"):
