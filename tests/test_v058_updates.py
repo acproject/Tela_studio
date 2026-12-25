@@ -53,6 +53,12 @@ class V058UpdatesTests(unittest.TestCase):
             empty_dir.mkdir()
             fake_cfg: dict = {"models_dir": td}
             saved_cfgs: list[dict] = []
+            # Isolate from machine PATH: inject_nvidia_cuda_paths may prepend the
+            # active tela dir, letting shutil.which("tela") succeed for unrelated
+            # directories and mask the empty-dir validation.
+            old_path = os.environ.get("PATH", "")
+            if os.name != "nt":
+                os.environ["PATH"] = "/usr/bin:/bin"
             try:
                 with (
                     patch.object(studio_app, "load_config", lambda: dict(fake_cfg)),
@@ -76,6 +82,8 @@ class V058UpdatesTests(unittest.TestCase):
                     self.assertEqual(saved_cfgs[-1]["tela_bin_dir"], "")
                     self.assertEqual(core_context.TELA_EXE.parent, orig_bin)
             finally:
+                if os.name != "nt":
+                    os.environ["PATH"] = old_path
                 core_context.apply_tela_bin_dir("" if orig_tbd == orig_bin else str(orig_tbd))
                 core_context.TELA_EXE = orig_exe
 

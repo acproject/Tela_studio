@@ -33,7 +33,9 @@ from studio.task_queue import BatchQueueController, TaskHistoryStore, outputs_ur
 
 
 def _ff_bin(name: str) -> str:
-    return shutil.which(name) or ""
+    from studio.core.hardware_doctor import find_tool
+
+    return find_tool(name) or ""
 
 
 def _make_synthetic_video(
@@ -90,10 +92,13 @@ class AuditV058BackendTests(unittest.TestCase):
                 repo_copy / "studio",
                 ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
             )
+            exe_name = "tela.exe" if os.name == "nt" else "tela"
             (repo_copy / "bin").mkdir(parents=True, exist_ok=True)
+            # Stub in repo bin/ so default/reset resolution wins over any
+            # machine-level TELA_BIN or ~/workspace build-scan discovery.
+            (repo_copy / "bin" / exe_name).write_bytes(b"stub")
             custom_bin = td_p / "custom_tela"
             custom_bin.mkdir()
-            exe_name = "tela.exe" if os.name == "nt" else "tela"
             custom_exe = custom_bin / exe_name
             custom_exe.write_bytes(b"stub")
 
@@ -108,6 +113,11 @@ class AuditV058BackendTests(unittest.TestCase):
                 cfg_file.write_text(json.dumps({"tela_bin_dir": tbd_val}), encoding="utf-8")
                 env = dict(os.environ)
                 env["PYTHONPATH"] = str(repo_copy)
+                # TELA_BIN env overrides config-driven defaults; drop it so the
+                # copied-repo cold start resolves from its own bin/ layout.
+                env.pop("TELA_BIN", None)
+                env.pop("TELA_EXE", None)
+                env.pop("TELA_ROOT", None)
                 proc = subprocess.run(
                     [sys.executable, "-B", "-c", probe_code],
                     cwd=str(repo_copy),

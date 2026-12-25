@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -227,9 +229,12 @@ class DualPassTests(unittest.TestCase):
             lora_f = lora_dir / "H3电影感V2.0.safetensors"
             lora_f.write_bytes(b"abc")
             cmd = ["tela.exe", "render", "--lora", f"{lora_f}:0.5:fold"]
-            with patch("studio.services.generation_runner.os.name", "nt"), \
-                 patch("studio.services.generation_runner._win_short_path", return_value=""), \
-                 patch("studio.services.generation_runner._safe_tela_io_dir", return_value=Path(td)):
+            # Patch studio.app (app_attr source) instead of the global os module:
+            # patching os.name globally turns pathlib into WindowsPath on POSIX.
+            fake_os = SimpleNamespace(name="nt", link=os.link, environ=os.environ)
+            with patch.object(studio_app, "os", fake_os), \
+                 patch.object(studio_app, "_win_short_path", return_value=""), \
+                 patch.object(studio_app, "_safe_tela_io_dir", return_value=Path(td)):
                 staged_cmd, staged_files = _stage_tela_cmd_for_windows(cmd)
             try:
                 self.assertTrue(staged_cmd[3].isascii(), staged_cmd[3])

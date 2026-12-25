@@ -49,6 +49,14 @@ def _align32_nearest(val: float, minimum: int = 32) -> int:
 
 
 def _find_media_binary(name: str) -> str:
+    if os.name != "nt":
+        # find_tool validates the binary runs and prefers distro builds over
+        # broken /usr/local/bin or editor-bundled stripped PATH entries.
+        from studio.core.hardware_doctor import find_tool
+
+        validated = find_tool(name)
+        if validated:
+            return validated
     found = shutil.which(name)
     if found:
         return found

@@ -1535,11 +1535,23 @@ def _commit_config_and_env_models(
     env_write_status = {"process_written": False, "registry_written": False}
     persist_env_fn = app_attr("set_persistent_env_models", set_persistent_env_models)
     is_real_persist_env = persist_env_fn is set_persistent_env_models
+    # Capture the live runtime engine dir (may come from TELA_BIN env, not the config file)
+    # so rollback restores the actual previous state instead of the default bin/.
+    prev_runtime_tela_dir = ""
+    tela_applied = False
+    if tela_bin_touched:
+        try:
+            _prev_exe = getattr(core_context, "TELA_EXE", None)
+            if _prev_exe:
+                prev_runtime_tela_dir = str(Path(_prev_exe).parent)
+        except Exception:
+            prev_runtime_tela_dir = ""
     try:
         save_cfg_fn(new_cfg)
         cfg_written = True
         if tela_bin_touched and apply_tbd_fn is not None:
             apply_tbd_fn(new_cfg["tela_bin_dir"])
+            tela_applied = True
             caps_cache = app_attr("_CLI_CAPS_CACHE", None)
             if isinstance(caps_cache, dict):
                 caps_cache.clear()
@@ -1581,9 +1593,9 @@ def _commit_config_and_env_models(
                 save_cfg_fn(orig_cfg)
             except Exception as rb_exc:
                 rollback_failures.append(f"配置文件（{rb_exc}）")
-        if tela_bin_touched and apply_tbd_fn is not None:
+        if tela_applied and apply_tbd_fn is not None:
             try:
-                apply_tbd_fn(prev_tbd)
+                apply_tbd_fn(prev_runtime_tela_dir or prev_tbd)
             except Exception as rb_exc:
                 rollback_failures.append(f"引擎目录（{rb_exc}）")
         if env_models_applied:
