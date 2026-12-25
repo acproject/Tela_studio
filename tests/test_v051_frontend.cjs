@@ -221,7 +221,7 @@ function createFrontendEnv() {
 test('Deliverable 1: compat polyfills, 8s boot watchdog & resilient openModal', async () => {
   const html = read('studio/static/index.html');
   const compatIdx = html.indexOf('<script data-compat-init>');
-  const i18nIdx = html.indexOf('<script src="/static/i18n.js?v=0.5.7">');
+  const i18nIdx = html.indexOf('<script src="/static/i18n.js?v=0.5.9">');
   assert.ok(compatIdx > 0 && compatIdx < i18nIdx, 'compat script must load before i18n.js');
 
   const compatCode = html.match(/<script data-compat-init>([\s\S]*?)<\/script>/)[1];
@@ -472,7 +472,7 @@ test('Deliverable 6: swap <Picture 2..7> roles, sceneNote, payload, AI watch/pol
 
 test('v0.5.4 anti-resale notice, non-dismissible integrity alarm, 403 intercept & v0.5.22 controls', async () => {
   const html = read('studio/static/index.html');
-  assert.ok(html.includes('<title>Tela Studio v0.5.7</title>'));
+  assert.ok(html.includes('<title>Tela Studio v0.5.9</title>'));
   assert.ok(html.includes('id="topOfficialBadge"'));
   assert.ok(html.includes('id="officialNoticeModal"'));
   assert.ok(html.includes('id="integrityAlarmModal"'));
@@ -491,7 +491,7 @@ test('v0.5.4 anti-resale notice, non-dismissible integrity alarm, 403 intercept 
   assert.ok(html.includes('⭐ 点亮 Star'));
   assert.ok(html.includes('✓ 校验通过'));
   assert.ok(html.includes('id="officialAuthorAvatar"'));
-  assert.ok(html.includes('/static/assets/author_avatar.png?v=0.5.7'));
+  assert.ok(html.includes('/static/assets/author_avatar.png?v=0.5.9'));
   assert.ok(html.includes('https://space.bilibili.com/89585027'));
   assert.ok(html.includes('https://xhslink.com/o/1JMscTuyXQg'));
   assert.ok(html.includes('https://github.com/panxxpan/Tela-H3-Studio'));
@@ -1018,7 +1018,7 @@ test('v0.5.4 UI: PR #73 compact stage params, collapsible prompt, 19x19 star & i
   assert.ok(html.includes('/home/user/Tela_Models'));
   assert.ok(html.includes('物理总显存 − 系统/桌面占用 − 安全缓冲'));
   assert.ok(html.includes('正在核对本机 Tela 引擎与最佳兼容版本...'));
-  assert.ok(html.includes('id="updTelaBest" data-i18n-skip>v0.5.25</code>'));
+  assert.ok(html.includes('id="updTelaBest" data-i18n-skip>v0.5.26</code>'));
 
   // Populate models with TaoMate-RefVSR and check gating on <0.5.24 vs 0.5.24
   ctx.appStatus = {
@@ -1506,8 +1506,8 @@ test('UI audit: flex-shrink scroll hardening, CSS tokens, 30-LoRA ss-align-top f
 test('v0.5.6 UI: Storyboard global audio reference (<Audio 1>) & Infinite Canvas resumeRunningNodes recovery', async () => {
   const html = read('studio/static/index.html');
   assert.ok(html.includes("pickFile('shotsGlobalAudio')"));
-  assert.ok(html.includes('v0.5.7'));
-  assert.ok(html.includes('v0.5.25'));
+  assert.ok(html.includes('v0.5.9'));
+  assert.ok(html.includes('v0.5.26'));
 
   const env = createFrontendEnv();
   const { ctx, doc } = env;
@@ -1614,4 +1614,189 @@ test('ref :match/:max/:prompt replay strips modifiers for preview URLs, media ty
   // Re-formatting prevents duplicate suffixes and allows reverting to Auto
   assert.equal(ctx._formatRefWithModifiers({ path: `${winImg1}:match`, sizeMode: 'max', promptOnly: false }), `${winImg1}:max`);
   assert.equal(ctx._formatRefWithModifiers({ path: `${winImg1}:match:prompt`, sizeMode: '', promptOnly: false }), winImg1);
+});
+
+test('multi-image AI expansion strips modifiers, infers missing media_type, sends anchors/canvas & canvas syncs refs', async () => {
+  const { ctx, doc, fetches } = createFrontendEnv();
+  const btn = doc.createElement('button');
+  btn.textContent = 'AI 扩写';
+
+  const promptCalls = () => fetches.filter(f => f.url === '/api/ai-write-prompt' || f.url === '/api/polish-prompt');
+
+  // 1. aiVideoPrompt multiref: missing media_type + modifiers + optional first/last anchors
+  ctx.state.video.submode = 'multiref';
+  ctx.state.video.prompt = 'Three subjects meet';
+  ctx.state.video.seconds = 6;
+  ctx.state.video.multiItems = [
+    { path: 'D:\\out\\uploads\\hero_a.png:match' },
+    { path: 'D:\\out\\uploads\\hero_b.png:max:prompt' },
+    { path: 'D:\\out\\uploads\\motion.mp4' },
+    { path: 'D:\\out\\uploads\\voice.wav' },
+  ];
+  ctx.state.video.firstPath = 'D:\\out\\uploads\\start.png:match';
+  ctx.state.video.lastPath = 'D:\\out\\uploads\\end.png';
+  await ctx.aiVideoPrompt(btn);
+  const vidCall = promptCalls()[promptCalls().length - 1];
+  assert.equal(vidCall.url, '/api/ai-write-prompt');
+  assert.equal(vidCall.body.mode, 'video_multiref');
+  assert.deepEqual([...vidCall.body.images], ['D:\\out\\uploads\\hero_a.png', 'D:\\out\\uploads\\hero_b.png']);
+  assert.deepEqual([...vidCall.body.other_refs], ['<Video 1>', '<Audio 1>']);
+  assert.equal(vidCall.body.first_frame_image, 'D:\\out\\uploads\\start.png');
+  assert.equal(vidCall.body.last_frame_image, 'D:\\out\\uploads\\end.png');
+
+  // 2. aiVideoPrompt inpaint skips video canvas, accepts image canvas
+  ctx.state.video.submode = 'inpaint';
+  ctx.state.video.firstPath = '';
+  ctx.state.video.lastPath = '';
+  ctx.state.video.canvasPath = 'D:\\out\\uploads\\source.mp4';
+  await ctx.aiVideoPrompt(btn);
+  assert.equal(promptCalls()[promptCalls().length - 1].url, '/api/polish-prompt');
+
+  ctx.state.video.canvasPath = 'D:\\out\\uploads\\frame.png:prompt';
+  await ctx.aiVideoPrompt(btn);
+  assert.equal(promptCalls()[promptCalls().length - 1].url, '/api/ai-write-prompt');
+  assert.deepEqual([...promptCalls()[promptCalls().length - 1].body.images], ['D:\\out\\uploads\\frame.png']);
+
+  // 3. aiImagePrompt strips modifiers and passes canvas_image in inpaint mode; empty standard stays on /api/polish-prompt
+  ctx.state.image.submode = 'standard';
+  ctx.state.image.refs = [];
+  ctx.state.image.canvasPath = '';
+  ctx.state.image.prompt = 'minimal portrait';
+  await ctx.aiImagePrompt(btn);
+  assert.equal(promptCalls()[promptCalls().length - 1].url, '/api/polish-prompt');
+
+  ctx.state.image.submode = 'inpaint';
+  ctx.state.image.refs = [{ path: 'D:\\out\\uploads\\coat.png:max:prompt' }];
+  ctx.state.image.canvasPath = 'D:\\out\\uploads\\base.png:match';
+  await ctx.aiImagePrompt(btn);
+  const imgCall = promptCalls()[promptCalls().length - 1];
+  assert.equal(imgCall.url, '/api/ai-write-prompt');
+  assert.deepEqual([...imgCall.body.images], ['D:\\out\\uploads\\coat.png']);
+  assert.equal(imgCall.body.canvas_image, 'D:\\out\\uploads\\base.png');
+
+  // 4. Infinite Canvas expandPrompt syncs refs, anchors, submode, canvas, aspect, facefix, seconds & resolvePrompt
+  const canvasSrc = read('studio/static/canvas/tela-canvas.js');
+  const expandFn = canvasSrc.slice(canvasSrc.indexOf('async function expandPrompt(n, btn)'), canvasSrc.indexOf('function insertDialogueTemplate(btn)'));
+  assert.ok(expandFn.includes('const promptText = resolvePrompt(n);'));
+  assert.ok(expandFn.includes('telaState.video.multiItems = refs;'));
+  assert.ok(expandFn.includes('telaState.video.firstPath = first?.path'));
+  assert.ok(expandFn.includes('telaState.video.lastPath = last?.path'));
+  assert.ok(expandFn.includes('telaState.image.refs = refs;'));
+  assert.ok(expandFn.includes('telaState.image.canvasPath = n.data.canvas?.path'));
+  assert.ok(expandFn.includes('telaState.image.facefix = !!n.data.facefix;'));
+  assert.ok(expandFn.includes('telaState.image.aspect = n.data.aspect'));
+});
+
+test('v0.5.8 UI: single-shot preserves sh.ref & global refs, Save As calls native endpoint, unsupported GPU banner, and image mask editor guard', async () => {
+  const { ctx, doc, fetches } = createFrontendEnv();
+  const prevFetch = ctx.fetch;
+
+  // 1. renderSingleShot preserves per-shot sh.ref & global shotsRefs in single-shot 'shots' mode
+  ctx.task = 'video';
+  ctx.state.video.submode = 'shots';
+  ctx.state.video.shotsMode = 'frames';
+  ctx.state.video.shotsRefs = [{ path: 'D:\\refs\\global.png', name: 'global.png', url: '/outputs/uploads/global.png', media_type: 'image' }];
+  ctx.state.video.shots = [
+    { prompt: 'Shot 1 hero walk', seconds: 4, frames: 97, chain: false, first_frame: 'D:\\refs\\f0.png', ref: ['D:\\refs\\s1_a.png', 'D:\\refs\\s1_b.png'] },
+  ];
+  ctx.renderShotCards();
+  assert.ok(doc.getElementById('pVidShotsList').innerHTML.includes('ref ×2'));
+  await ctx.renderSingleShot(0);
+  const genVidCall = fetches.filter(f => f.url === '/api/generate/video').pop();
+  assert.ok(genVidCall, 'Expected /api/generate/video call');
+  assert.equal(genVidCall.body.video_submode, 'shots');
+  assert.equal(genVidCall.body.shots.length, 1);
+  assert.deepEqual([...genVidCall.body.shots[0].ref], ['D:\\refs\\s1_a.png', 'D:\\refs\\s1_b.png']);
+  assert.equal(genVidCall.body.shots[0].first_frame, 'D:\\refs\\f0.png');
+  assert.equal(genVidCall.body.shots[0].frames, 97);
+  assert.equal(genVidCall.body.shots[0].chain, false);
+  assert.deepEqual([...genVidCall.body.ref_items], ['D:\\refs\\global.png']);
+
+  // 2. saveAsActiveStage invokes /api/media/save-as and handles fallback_download cleanly
+  ctx.activeStageItem = { kind: 'video', rel: 'demo.mp4', url: '/outputs/videos/demo.mp4', name: 'demo.mp4' };
+  ctx.fetch = async (url, opts) => {
+    const body = opts?.body ? JSON.parse(opts.body) : null;
+    fetches.push({ url, body });
+    if (url === '/api/media/save-as') {
+      return { ok: true, json: async () => ({ ok: false, fallback_download: true, download_url: '/api/media/download?url=%2Foutputs%2Fvideos%2Fdemo.mp4', name: 'demo.mp4' }) };
+    }
+    return prevFetch(url, opts);
+  };
+  await ctx.saveAsActiveStage();
+  const saveCall = fetches.filter(f => f.url === '/api/media/save-as').pop();
+  assert.ok(saveCall);
+  assert.equal(saveCall.body.kind, 'video');
+  assert.equal(saveCall.body.rel, 'demo.mp4');
+  ctx.fetch = prevFetch;
+
+  // 3. renderTopHardware displays #hwUnsupportedBanner when cc_supported is false
+  ctx.appStatus = {
+    env: {
+      doctor: { gpu_name: 'GeForce GTX 1080 Ti', gpu_cc: 61, cc_supported: false, vram_total_gb: 11 },
+      gpus: [],
+      cublas_ok: true,
+      ffmpeg_ok: true,
+      driver: { driver_ok: true },
+    },
+    models: {},
+  };
+  ctx.renderTopHardware();
+  assert.ok(!doc.getElementById('hwUnsupportedBanner').classList.contains('hidden'));
+  assert.ok(doc.getElementById('hwUnsupportedTxt').textContent.includes('GTX 1080 Ti'));
+  assert.ok(doc.getElementById('hwUnsupportedTxt').textContent.includes('sm_61'));
+
+  // 4. openImgMaskEditor guards missing canvas and opens modal when canvas exists
+  ctx.state.image.canvasUrl = '';
+  doc.getElementById('imgMaskEditorModal').classList.remove('open');
+  ctx.openImgMaskEditor();
+  assert.ok(!doc.getElementById('imgMaskEditorModal').classList.contains('open'));
+
+  ctx.state.image.canvasUrl = '/outputs/uploads/base.png';
+  ctx.Image = class { set src(v) { this._src = v; } };
+  ctx.openImgMaskEditor();
+  assert.ok(doc.getElementById('imgMaskEditorModal').classList.contains('open'));
+});
+
+test('v0.5.8 hotfix: main.js imports preset-workshop-io.js and universal importer opens & parses dual-pass v2 preset', async () => {
+  const mainSrc = read('studio/static/js/main.js');
+  assert.match(mainSrc, /import\s+['"]\.\/workspaces\/preset-workshop-io\.js['"]/, 'main.js must import preset-workshop-io.js so browser evaluates import/export/apply handlers');
+
+  const { ctx, doc } = createFrontendEnv();
+  const modal = doc.getElementById('pwImportModal');
+  const ta = doc.getElementById('pwImportJsonText');
+  const pv = doc.getElementById('pwImportPreviewBox');
+  const btn = doc.getElementById('pwBtnCommitImport');
+  modal.classList.add('hidden');
+  ta.value = '{"stale":true}';
+  pv.innerHTML = 'stale';
+  btn.disabled = false;
+
+  ctx.pwOpenUniversalImporter('video');
+  assert.ok(!modal.classList.contains('hidden'), 'pwImportModal must open when pwOpenUniversalImporter runs');
+  assert.equal(ta.value, '');
+  assert.equal(pv.innerHTML, '');
+  assert.equal(btn.disabled, true);
+
+  ta.value = JSON.stringify({
+    name: 'Test Dual-Pass Import',
+    schema_version: 2,
+    target_task: 'video',
+    slots: {
+      base: { target_task: 'video', submode: 'standard', mp: '0.98', aspect: '16:9', seconds: 5 },
+      sampling: { preset: 'custom', sampler: 'er_sde', steps: 0, knots: '1.0,0.95,0.9,0.5,0.0', spark_mode: 'on' },
+      dual_pass: { enabled: true, split_step: 2, pass2_sampler: 'lcm', pass2_spark_mode: 'off', pass2_lora: 'none', pass2_lora_strength: 1.0, pass2_extra_loras: [] },
+    },
+    params: {
+      video_submode: 'standard',
+      sampler: 'er_sde',
+      knots: '1.0,0.95,0.9,0.5,0.0',
+      dual_pass_enabled: true,
+      dual_pass_split_step: 2,
+      dual_pass_sampler: 'lcm',
+    },
+  });
+  await ctx.pwParseImportTextarea();
+  assert.equal(btn.disabled, false, 'commit button must enable after parsing valid v2 preset');
+  assert.ok(pv.innerHTML.includes('Test Dual-Pass Import'));
+  assert.ok(pv.innerHTML.includes('同分辨率双采'));
 });
